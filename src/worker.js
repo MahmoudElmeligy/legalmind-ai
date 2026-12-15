@@ -23,6 +23,13 @@ function withSec(res) {
 }
 const clientIp = (request) => request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || 'unknown';
 const str = (v, max) => String(v == null ? '' : v).slice(0, max);
+async function audit(env, userId, action, targetType, targetId, meta) {
+  try {
+    await env.DB.prepare('INSERT INTO audit_log (id, user_id, ts, action, target_type, target_id, meta) VALUES (?,?,?,?,?,?,?)')
+      .bind(uid('aud'), userId, now(), action, targetType || null, targetId || null, meta ? String(meta).slice(0, 200) : null).run();
+  } catch (e) { /* logging must never break the request */ }
+}
+
 
 function originOk(request) {
   const method = request.method;
@@ -240,6 +247,7 @@ async function route(request, env) {
         await env.DB.prepare('INSERT INTO users (id, email, name, role, password_hash, created_at, enc_salt, dek_pw) VALUES (?,?,?,?,?,?,?,?)')
           .bind(user.id, user.email, user.name, user.role, await hashPassword(String(password)), now(), encSalt, dekPw).run();
         const token = await startSession(env, user, request, dekRaw);
+        await audit(env, user.id, 'account.create', 'user', user.id);
         return json({ user: publicUser(user) }, 201, { 'set-cookie': sessionCookie(token) });
       }
       if (path === '/api/auth/signin' && method === 'POST') {
@@ -274,11 +282,16 @@ async function route(request, env) {
           dekRaw = null;
         }
         const token = await startSession(env, row, request, dekRaw);
+        await audit(env, row.id, 'auth.signin', 'user', row.id);
         return json({ user: publicUser(row) }, 200, { 'set-cookie': sessionCookie(token) });
       }
       if (path === '/api/auth/signout' && method === 'POST') {
         const token = readCookie(request, SESSION_COOKIE);
-        if (token) await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run();
+        if (token) {
+          const sess = await env.DB.prepare('SELECT user_id FROM sessions WHERE token_hash = ?').bind(await sha256(token)).first();
+          await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run();
+          if (sess && sess.user_id) await audit(env, sess.user_id, 'auth.signout', 'user', sess.user_id);
+        }
         return json({ ok: true }, 200, { 'set-cookie': clearCookie() });
       }
 
@@ -299,11 +312,16 @@ async function route(request, env) {
       if (path === '/api/me' && method === 'DELETE') {
         const admins = await env.DB.prepare("SELECT count(*) AS n FROM users WHERE role = 'admin'").first();
         if (user.role === 'admin' && ((admins && admins.n) || 0) <= 1) return json({ error: 'last-admin' }, 409);
-        for (const table of ['findings', 'analyses', 'documents', 'tasks', 'cases', 'clients', 'searches', 'sessions']) {
+        for (const table of ['findings', 'analyses', 'documents', 'tasks', 'cases', 'clients', 'searches', 'sessions', 'audit_log']) {
           await env.DB.prepare('DELETE FROM ' + table + ' WHERE user_id = ?').bind(user.id).run();
         }
         await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id).run();
         return json({ deleted: true }, 200, { 'set-cookie': clearCookie() });
+      }
+      if (path === '/api/audit') {
+        const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') || 50)));
+        const rows = await env.DB.prepare('SELECT ts, action, target_type, target_id, meta FROM audit_log WHERE user_id = ? ORDER BY ts DESC LIMIT ?').bind(user.id, limit).all();
+        return json({ events: rows.results || [] });
       }
       if (path === '/api/workspace') return json(await workspace(env, user));
       if (path === '/api/analytics') return json(await analytics(env, user));
@@ -338,6 +356,7 @@ async function route(request, env) {
         const row = { id: uid('case'), title: String(b.title).trim().slice(0, 200), client_id: b.client_id || null, status: ['open', 'active', 'closed'].includes(b.status) ? b.status : 'open', matter: (b.matter || '').slice(0, 80), due_at: b.due_at || null, notes: (b.notes || '').slice(0, 4000) };
         await env.DB.prepare('INSERT INTO cases (id, user_id, client_id, title, status, matter, opened_at, due_at, notes) VALUES (?,?,?,?,?,?,?,?,?)')
           .bind(row.id, user.id, row.client_id, row.title, row.status, row.matter, now().slice(0, 10), row.due_at, row.notes).run();
+        await audit(env, user.id, 'case.create', 'case', row.id, row.title);
         return json({ case: { ...row, opened_at: now().slice(0, 10) } }, 201);
       }
       if (path.startsWith('/api/cases/')) {
@@ -368,6 +387,7 @@ async function route(request, env) {
           const res = await env.DB.prepare('UPDATE cases SET title = COALESCE(?, title), status = COALESCE(?, status), due_at = COALESCE(?, due_at), client_id = COALESCE(?, client_id), notes = COALESCE(?, notes) WHERE id = ? AND user_id = ?')
             .bind(b.title ?? null, b.status ?? null, b.due_at ?? null, b.client_id ?? null, b.notes ?? null, id, user.id).run();
           if (!changed(res)) return json({ error: 'not-found' }, 404);
+          await audit(env, user.id, 'case.update', 'case', id, Object.keys(b).join(',').slice(0, 80));
           return json({ ok: true });
         }
       }
@@ -414,6 +434,7 @@ async function route(request, env) {
           await env.DB.prepare('INSERT INTO findings (id, user_id, analysis_id, rule, severity, title, reason, questions, clause_index, clause_text) VALUES (?,?,?,?,?,?,?,?,?,?)')
             .bind(uid('fnd'), user.id, analysisId, f.rule, f.severity, f.title, f.reason, JSON.stringify(f.questions || []), f.clause ? f.clause.i : null, f.clause ? f.clause.text.slice(0, 1200) : null).run();
         }
+        await audit(env, user.id, 'document.create', 'document', docId, (b.name || 'document').slice(0, 120));
         return json({ document: { id: docId, name: b.name || 'document', chars: text.length, case_id: caseId }, analysis: { id: analysisId, ...result } }, 201);
       }
       if (path.startsWith('/api/documents/')) {
@@ -442,6 +463,7 @@ async function route(request, env) {
             }
           }
           delete doc.text_enc;
+          await audit(env, user.id, 'document.view', 'document', id, doc.name ? String(doc.name).slice(0, 120) : null);
           const ana = await env.DB.prepare('SELECT * FROM analyses WHERE document_id = ? AND user_id = ? ORDER BY created_at DESC').bind(id, user.id).first();
           const findings = ana ? (await env.DB.prepare('SELECT * FROM findings WHERE analysis_id = ? AND user_id = ?').bind(ana.id, user.id).all()).results : [];
           return json({ document: doc, analysis: ana, findings });
@@ -515,6 +537,7 @@ async function route(request, env) {
           })) : [];
           stats.fields = fields;
           await env.DB.prepare('UPDATE analyses SET stats = ? WHERE id = ? AND user_id = ?').bind(JSON.stringify(stats), ana.id, user.id).run();
+          await audit(env, user.id, 'document.fields', 'document', id, fields.length + ' fields');
           return json({ ok: true, fields });
         }
         if (method === 'DELETE') {
@@ -524,6 +547,7 @@ async function route(request, env) {
           }
           await env.DB.prepare('DELETE FROM analyses WHERE document_id = ? AND user_id = ?').bind(id, user.id).run();
           await env.DB.prepare('DELETE FROM documents WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+          await audit(env, user.id, 'document.delete', 'document', id);
           return json({ ok: true });
         }
       }

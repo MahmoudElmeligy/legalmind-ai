@@ -10,7 +10,7 @@ const I = {
   ar: {
     brandSub: 'منصة بحث قانوني', nav_workspace: 'مساحة العمل', nav_data: 'البيانات',
     assistant: 'المساعد القانوني', documents: 'تحليل المستندات', search: 'البحث القانوني', cases: 'القضايا',
-    clients: 'العملاء', risk: 'كشف المخاطر', analytics: 'لوحة التحليلات', users: 'المستخدمون', corpus: 'المجموعة القانونية',
+    clients: 'العملاء', risk: 'كشف المخاطر', analytics: 'لوحة التحليلات', audit: 'سجل النشاط', users: 'المستخدمون', corpus: 'المجموعة القانونية',
     account: 'الحساب', signout: 'خروج',
     signin_title: 'تسجيل الدخول', signup_title: 'إنشاء حساب', signin_lead: 'ادخل إلى مساحة عملك القانونية.',
     signup_lead: 'أنشئ حسابك، وستبدأ مساحة عمل فارغة خاصة بك.',
@@ -207,6 +207,7 @@ const NAV = [
   { key: 'cases', roles: ['admin', 'lawyer'], group: 'workspace' },
   { key: 'clients', roles: ['admin', 'lawyer'], group: 'workspace' },
   { key: 'risk', roles: ['admin', 'lawyer', 'researcher'], group: 'workspace' },
+  { key: 'audit', roles: ['admin', 'lawyer', 'researcher'], group: 'data' },
   { key: 'analytics', roles: ['admin', 'lawyer'], group: 'data' },
   { key: 'corpus', roles: ['admin', 'lawyer', 'researcher'], group: 'data' },
   { key: 'users', roles: ['admin'], group: 'data' },
@@ -1320,6 +1321,43 @@ function lineChart(points) {
     ${points.map((p, i) => `<circle cx="${pad + i * step}" cy="${h - pad - (p.v / max) * (h - pad * 2)}" r="2.6" fill="#0E2A24"/>`).join('')}
   </svg><div class="row tiny muted" style="justify-content:space-between">${points.map((p) => `<span>${esc(p.k)}</span>`).join('')}</div>`;
 }
+const AUDIT_LABEL = {
+  'account.create': ['إنشاء الحساب', 'Account created'],
+  'account.delete': ['حذف الحساب', 'Account deleted'],
+  'auth.signin': ['تسجيل دخول', 'Signed in'],
+  'auth.signout': ['تسجيل خروج', 'Signed out'],
+  'document.create': ['رفع مستند وتحليله', 'Document uploaded and analysed'],
+  'document.view': ['فتح مستند (فك تشفير النص)', 'Document opened (text decrypted)'],
+  'document.delete': ['حذف مستند', 'Document deleted'],
+  'document.fields': ['تعديل الحقول المستخرجة', 'Extracted fields edited'],
+  'case.create': ['إنشاء قضية', 'Case created'],
+  'case.update': ['تعديل قضية', 'Case updated'],
+};
+async function renderAudit() {
+  const data = await api('/api/audit?limit=100');
+  const rows = data.events || [];
+  renderShell(`
+    <div class="stack">
+      <div class="card card-pad">
+        <div class="eyebrow">${pick('ما يُسجَّل وما لا يُسجَّل', 'What is and is not logged')}</div>
+        <p class="tiny muted" style="margin-top:8px;line-height:1.9">
+          ${pick('نسجل الأحداث التي تهم حسابك: تسجيل الدخول والخروج، رفع المستندات وفتحها وحذفها، تعديل الحقول، والقضايا. لا نسجل نص مستنداتك ولا نص أسئلتك في هذا السجل، ولا نحتفظ بسجل لكل طلب يمر على الخادم.',
+                 'We record the events that matter to your account: sign in and out, documents uploaded, opened and deleted, field edits, and cases. We do not record your document text or your questions in this log, and we keep no log of every request that reaches the server.')}
+        </p>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>${pick('آخر الأحداث', 'Recent events')}</h2><div class="hint">${num(rows.length)} ${pick('حدث', 'events')}</div></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>${pick('الحدث', 'Event')}</th><th>${pick('التفصيل', 'Detail')}</th><th>${pick('الوقت', 'When')}</th></tr></thead>
+          <tbody>${rows.map((e) => {
+            const lab = AUDIT_LABEL[e.action] || [e.action, e.action];
+            return `<tr><td>${esc(pick(lab[0], lab[1]))}</td><td class="tiny muted">${esc(e.meta || e.target_id || '—')}</td><td class="tiny muted" style="font-family:var(--mono)">${esc(String(e.ts || '').replace('T', ' ').slice(0, 16))}</td></tr>`;
+          }).join('') || `<tr><td colspan="3" class="empty">${pick('لا أحداث بعد.', 'No events yet.')}</td></tr>`}</tbody>
+        </table></div>
+      </div>
+    </div>`);
+}
+
 async function renderAnalytics() {
   const meta = await ensureMeta();
   const a = await api('/api/analytics');
@@ -1477,6 +1515,7 @@ async function render() {
     if (ROUTE === 'cases') return renderCases();
     if (ROUTE === 'clients') return renderClients();
     if (ROUTE === 'risk') return renderRisk();
+    if (ROUTE === 'audit') return renderAudit();
     if (ROUTE === 'analytics') return renderAnalytics();
     if (ROUTE === 'corpus') return renderCorpus();
     if (ROUTE === 'users') return renderUsers();

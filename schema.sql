@@ -125,3 +125,14 @@ ALTER TABLE users ADD COLUMN enc_salt TEXT;
 ALTER TABLE users ADD COLUMN dek_pw TEXT;
 ALTER TABLE sessions ADD COLUMN dek_sess TEXT;
 ALTER TABLE documents ADD COLUMN text_enc TEXT;
+
+CREATE TABLE IF NOT EXISTS audit_log (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  ts TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_type TEXT,
+  target_id TEXT,
+  meta TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_user_ts ON audit_log (user_id, ts);
