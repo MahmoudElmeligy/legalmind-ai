@@ -699,6 +699,35 @@ function riskCardHtml(f) {
       ${f.questions && f.questions.length ? `<div class="tiny muted" style="margin-top:9px">${t('questions_for_lawyer')}</div><ul>${f.questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
     </div>`;
 }
+function daysUntil(iso) {
+  const d = new Date(iso + 'T00:00:00');
+  if (Number.isNaN(d.getTime())) return '';
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const n = Math.round((d - today) / 86400000);
+  if (n === 0) return pick('اليوم', 'today');
+  if (n > 0) return pick('بعد ' + num(n) + ' يومًا', 'in ' + n + ' days');
+  return pick('فات منذ ' + num(Math.abs(n)) + ' يومًا', Math.abs(n) + ' days ago');
+}
+function wireDeadlinesPanel(analysis) {
+  const card = document.getElementById('deadlinesCard');
+  if (!card) return;
+  const stats = typeof analysis.stats === 'string' ? JSON.parse(analysis.stats || '{}') : (analysis.stats || {});
+  const rows = (stats.deadlines && stats.deadlines.rows) || [];
+  rows.forEach((d, i) => {
+    const sel = document.getElementById('dlCase' + i);
+    if (!sel) return;
+    sel.addEventListener('change', async (e) => {
+      const caseId = e.target.value;
+      if (!caseId) return;
+      const title = pick('موعد: ', 'Deadline: ') + d.date + (d.kind === 'inference' ? pick(' (استنتاج من مهلة الإخطار)', ' (inferred from the notice period)') : '');
+      await api('/api/cases/' + caseId + '/tasks', { method: 'POST', body: { title: title.slice(0, 180), due_at: d.date } }).catch(() => {});
+      await refreshWorkspace();
+      toast(pick('أُضيف إلى مواعيد القضية', 'Added to the case deadlines'));
+    });
+  });
+}
+
 const DIFF_LABEL = { same: ['مطابق', 'same', 'chip low'], changed: ['متغير', 'changed', 'chip medium'], added: ['مضاف', 'added', 'chip'], removed: ['محذوف', 'removed', 'chip high'] };
 function diffHtml(d) {
   if (!d || !d.rows) return '';
@@ -924,6 +953,25 @@ function analysisHtml(analysis, findings, name) {
           <div id="diffOut"></div>
         </div>
       </div>
+      <div class="card" id="deadlinesCard">
+        <div class="card-head"><h2>${pick('المواعيد والتنبيهات', 'Deadlines and alerts')}</h2>
+          <div class="hint">${pick('مواعيد مأخوذة من نص المستند، والاستنتاج منها معلَّم بوضوح.', 'Dates taken from the document text; anything inferred is marked as such.')}</div></div>
+        <div class="card-pad stack" style="gap:10px">
+          ${(stats.deadlines && stats.deadlines.rows && stats.deadlines.rows.length) ? `
+            ${stats.deadlines.rows.map((d, i2) => `
+              <div class="field-row">
+                <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+                  <span class="chip ${d.kind === 'inference' ? 'medium' : 'low'}">${d.kind === 'inference' ? pick('استنتاج', 'inferred') : pick('من المستند', 'from the document')}</span>
+                  <strong style="font-size:15px;font-family:var(--mono)">${esc(d.date)}</strong>
+                  <span class="chip">${esc(String(daysUntil(d.date)))}</span>
+                  ${d.clause_index ? `<span class="chip">${pick('بند', 'clause')} ${num(d.clause_index)}</span>` : ''}
+                  ${WS.cases.length ? `<select class="select" id="dlCase${i2}" style="width:auto"><option value="">${pick('أضف إلى مواعيد قضية', 'Add to a case deadline')}</option>${WS.cases.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('')}</select>` : ''}
+                </div>
+                <div class="tiny muted" style="margin-top:6px">${esc(pick(d.label_ar, d.label_en))} · ${esc(d.clause_text)}</div>
+              </div>`).join('')}
+            <div class="tiny muted">${esc(pick(stats.deadlines.note_ar, stats.deadlines.note_en))}</div>` : `<div class="tiny muted">${pick('لم نجد تاريخًا مكتوبًا صراحة في هذا المستند.', 'No date written explicitly in this document was found.')}</div>`}
+        </div>
+      </div>
     </div>`;
 }
 
@@ -972,6 +1020,7 @@ async function renderDocuments() {
   if (LAST_ANALYSIS && document.getElementById('fieldsCard')) wireFieldsPanel(LAST_ANALYSIS);
   if (LAST_ANALYSIS && document.getElementById('compareCard')) wireComparePanel(LAST_ANALYSIS);
   if (LAST_ANALYSIS && document.getElementById('diffCard')) wireDiffPanel(LAST_ANALYSIS);
+  if (LAST_ANALYSIS && document.getElementById('deadlinesCard')) wireDeadlinesPanel(LAST_ANALYSIS);
   const analyze = async (text, name, mime, ocr) => {
     setDocResult(`<div class="card card-pad stack"><div class="skel" style="width:45%"></div><div class="skel" style="width:88%"></div><div class="tiny muted">${t('analyzing')}</div></div>`);
     try {
@@ -987,6 +1036,7 @@ async function renderDocuments() {
       wireFieldsPanel(LAST_ANALYSIS);
       wireComparePanel(LAST_ANALYSIS);
       wireDiffPanel(LAST_ANALYSIS);
+      wireDeadlinesPanel(LAST_ANALYSIS);
       $('#attachCase').addEventListener('change', async (e) => {
         if (!e.target.value) return;
         await api('/api/documents/' + res.document.id, { method: 'PATCH', body: { case_id: e.target.value } }).catch(async () => {
@@ -1046,6 +1096,7 @@ async function renderDocuments() {
     wireFieldsPanel(a);
     wireComparePanel(a);
     wireDiffPanel(a);
+    wireDeadlinesPanel(a);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }));
 }

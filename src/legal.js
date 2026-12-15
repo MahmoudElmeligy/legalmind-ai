@@ -392,6 +392,93 @@ export function diffDocuments(oldText, newText) {
   };
 }
 
+const AR_NUM = { 'عشره': 10, 'عشرة': 10, 'خمسه': 5, 'خمسة': 5, 'خمسه عشر': 15, 'خمسة عشر': 15, 'ثلاثين': 30, 'ثلاثون': 30, 'ستين': 60, 'ستون': 60, 'تسعين': 90, 'تسعون': 90, 'عشرين': 20, 'عشرون': 20, 'اربعين': 40, 'أربعين': 40, 'خمسين': 50, 'خمسون': 50, 'سبعه': 7, 'سبعة': 7, 'ثلاثه': 3, 'ثلاثة': 3, 'شهرين': 2, 'شهر': 1, 'سنه': 1, 'سنة': 1 };
+const AR_MONTH = { 'يناير': 1, 'فبراير': 2, 'مارس': 3, 'ابريل': 4, 'أبريل': 4, 'مايو': 5, 'يونيو': 6, 'يوليو': 7, 'اغسطس': 8, 'أغسطس': 8, 'سبتمبر': 9, 'اكتوبر': 10, 'أكتوبر': 10, 'نوفمبر': 11, 'ديسمبر': 12 };
+const AR_DAYS = { 'يوم': 1, 'يومان': 2, 'أيام': 1, 'ايام': 1, 'أسبوع': 7, 'اسبوع': 7, 'أسابيع': 7, 'اسابيع': 7, 'شهر': 30, 'أشهر': 30, 'اشهر': 30, 'سنة': 365, 'سنه': 365, 'سنوات': 365 };
+
+function toAsciiDigits(s) {
+  return String(s || '')
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
+}
+function isoOf(y, m, d) {
+  if (!y || !m || !d) return null;
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(dt.getTime())) return null;
+  return dt.toISOString().slice(0, 10);
+}
+function shiftDays(iso, days) {
+  const dt = new Date(iso + 'T00:00:00Z');
+  dt.setUTCDate(dt.getUTCDate() + days);
+  return dt.toISOString().slice(0, 10);
+}
+
+export function extractDeadlines(clauses) {
+  const out = [];
+  for (const c of clauses || []) {
+    const raw = String(c.text || '');
+    const txt = toAsciiDigits(raw);
+    const dates = [];
+    let m;
+    const reNumeric = /(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/g;
+    while ((m = reNumeric.exec(txt))) {
+      const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+      const iso = isoOf(y, Number(m[2]), Number(m[1]));
+      if (iso) dates.push({ iso, raw: m[0] });
+    }
+    const reWords = /(\d{1,2})\s+(يناير|فبراير|مارس|ابريل|أبريل|مايو|يونيو|يوليو|اغسطس|أغسطس|سبتمبر|اكتوبر|أكتوبر|نوفمبر|ديسمبر)\s+(\d{4})/g;
+    while ((m = reWords.exec(txt))) {
+      const iso = isoOf(Number(m[3]), AR_MONTH[m[2]], Number(m[1]));
+      if (iso) dates.push({ iso, raw: m[0] });
+    }
+    if (!dates.length) continue;
+    const periodRe = /(?:قبل|خلال|مدة|مهلة)[^.\n]{0,30}?(\d{1,3}|[\u0621-\u064A]+)\s*(يوم|يومان|أيام|ايام|أسبوع|اسبوع|أسابيع|اسابيع|شهر|أشهر|اشهر|سنة|سنه|سنوات)/;
+    const pm = txt.match(periodRe);
+    let periodDays = null;
+    if (pm) {
+      const rawNum = pm[1];
+      const n = /^\d+$/.test(rawNum) ? Number(rawNum) : (AR_NUM[rawNum] || AR_NUM[norm(rawNum)] || null);
+      const unit = AR_DAYS[pm[2]] || null;
+      if (n && unit) periodDays = n * unit;
+    }
+    for (const d of dates.slice(0, 3)) {
+      out.push({
+        kind: 'document',
+        date: d.iso,
+        raw: d.raw,
+        clause_index: c.i,
+        clause_text: raw.slice(0, 240),
+        label_ar: 'تاريخ مكتوب في البند',
+        label_en: 'a date written in the clause',
+      });
+      if (periodDays && periodDays > 0 && /قبل/.test(txt)) {
+        out.push({
+          kind: 'inference',
+          date: shiftDays(d.iso, -periodDays),
+          raw: `${d.raw} − ${periodDays} يومًا`,
+          clause_index: c.i,
+          clause_text: raw.slice(0, 240),
+          label_ar: 'استنتاج: موعد الإخطار قبل التاريخ الوارد في البند',
+          label_en: 'inferred: the notice deadline before the date in the clause',
+        });
+      }
+    }
+  }
+  const seen = new Set();
+  const rows = out.filter((r) => {
+    const k = r.kind + r.date + r.clause_index;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).slice(0, 20);
+  return {
+    method: 'lexical',
+    note_ar: 'المواعيد هنا مأخوذة من نص المستند. البنود المعلّمة بـ«استنتاج» محسوبة من مهلة إخطار مكتوبة في البند، وليست مواعيد قانونية محسوبة منّا. راجعها مع محامٍ.',
+    note_en: 'Dates here come from the document text. Items marked "inferred" are calculated from a notice period written in the clause; they are not legal deadlines we computed. Have a lawyer check them.',
+    rows,
+  };
+}
+
 export function compareToTemplate(docClauses, tpl) {
   const docs = (docClauses || []).map((c) => ({ i: c.i, text: String(c.text || ''), toks: tokens(c.text) }));
   const used = new Set();
@@ -668,6 +755,7 @@ export async function analyze(env, text, lang = 'ar') {
       pages: Math.max(1, Math.ceil(t.length / 1800)),
       ms: Date.now() - started,
       fields,
+      deadlines: extractDeadlines(clauses),
     },
   };
 }
