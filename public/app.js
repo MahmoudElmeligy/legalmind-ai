@@ -699,6 +699,55 @@ function riskCardHtml(f) {
       ${f.questions && f.questions.length ? `<div class="tiny muted" style="margin-top:9px">${t('questions_for_lawyer')}</div><ul>${f.questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
     </div>`;
 }
+const CMP_LABEL = { present: ['موجود', 'present', 'chip low'], altered: ['مختلف', 'different', 'chip medium'], missing: ['غير موجود', 'missing', 'chip high'] };
+function compareHtml(cmp) {
+  if (!cmp || !cmp.rows) return '';
+  const row = (r) => {
+    const [ar, en, cls] = CMP_LABEL[r.status] || ['', '', 'chip'];
+    return `<div class="field-row">
+      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+        <span class="${cls}">${pick(ar, en)}</span>
+        <strong style="font-size:14px">${esc(pick(r.heading, r.heading_en || r.heading))}</strong>
+        ${r.clause_index ? `<span class="chip">${t('clause_link')} ${num(r.clause_index)}</span>` : ''}
+      </div>
+      ${r.clause_text ? `<div class="tiny muted" style="margin-top:6px">${pick('في مستندك: ', 'In your document: ')}${esc(r.clause_text)}</div>` : ''}
+      ${r.status !== 'present' ? `<div class="cmp-box">${pick('في النموذج: ', 'In the template: ')}${esc(r.template_text)}</div>` : ''}
+    </div>`;
+  };
+  const extra = (cmp.extra || []).map((e) => `<div class="field-row"><div class="row" style="gap:8px;align-items:center"><span class="chip">${pick('بند إضافي', 'extra')}</span><span class="chip">${t('clause_link')} ${num(e.clause_index)}</span></div><div class="tiny muted" style="margin-top:6px">${esc(e.clause_text)}</div></div>`).join('');
+  return `<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <span class="chip low">${pick('موجود', 'present')} ${num(cmp.counts.present)}</span>
+      <span class="chip medium">${pick('مختلف', 'different')} ${num(cmp.counts.altered)}</span>
+      <span class="chip high">${pick('غير موجود', 'missing')} ${num(cmp.counts.missing)}</span>
+      <span class="chip">${pick('إضافي', 'extra')} ${num(cmp.counts.extra)}</span>
+    </div>
+    ${cmp.rows.map(row).join('')}
+    ${extra ? `<div class="eyebrow" style="margin-top:12px">${pick('بنود في مستندك ليست في النموذج', 'Clauses in your document but not in the template')}</div>${extra}` : ''}
+    <div class="tiny muted" style="margin-top:10px">${esc(pick(cmp.note_ar, cmp.note_en))}</div>`;
+}
+function wireComparePanel(analysis) {
+  const card = document.getElementById('compareCard');
+  if (!card) return;
+  const out = document.getElementById('compareOut');
+  const stats = typeof analysis.stats === 'string' ? JSON.parse(analysis.stats || '{}') : (analysis.stats || {});
+  if (stats.compare && out) out.innerHTML = compareHtml(stats.compare);
+  const btn = document.getElementById('runCompare');
+  const picker = document.getElementById('tplPick');
+  if (!btn || !picker) return;
+  btn.addEventListener('click', async () => {
+    if (!picker.value) { toast(pick('اختر نموذجًا أولًا', 'Choose a template first')); return; }
+    btn.disabled = true;
+    out.innerHTML = `<div class="tiny muted">${pick('جارٍ المقارنة…', 'Comparing…')}</div>`;
+    try {
+      const r = await api('/api/documents/' + analysis.document_id + '/compare', { method: 'POST', body: { template_id: picker.value } });
+      out.innerHTML = compareHtml(r.compare);
+    } catch (e) {
+      out.innerHTML = `<div class="tiny muted">${pick('تعذرت المقارنة.', 'Could not compare.')}</div>`;
+    }
+    btn.disabled = false;
+  });
+}
+
 const BASIS_AR = {
   'party named in the clause': 'الطرف المذكور في البند',
   'clause states a term or duration': 'البند يحدد مدة أو أجلاً',
@@ -788,6 +837,17 @@ function analysisHtml(analysis, findings, name) {
           </div>
         </div>
       </div>` : ''}
+      <div class="card" id="compareCard">
+        <div class="card-head"><h2>${pick('مقارنة بنموذج عقد', 'Compare with a template')}</h2>
+          <div class="hint">${pick('اختر نموذجًا لمعرفة البنود الغائبة أو المختلفة في مستندك.', 'Pick a template to see which clauses are missing or different in your document.')}</div></div>
+        <div class="card-pad stack" style="gap:12px">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <select class="select" id="tplPick" style="width:auto"><option value="">${pick('اختر نموذجًا', 'Choose a template')}</option>${((META && META.templates) || []).map((tp) => `<option value="${tp.id}">${esc(pick(tp.title_ar, tp.title_en))}</option>`).join('')}</select>
+            <button class="btn primary sm" id="runCompare">${pick('قارن', 'Compare')}</button>
+          </div>
+          <div id="compareOut"></div>
+        </div>
+      </div>
       <div class="card">
         <div class="card-head"><h2>${t('flags')}</h2><div class="hint">${num(c.high + c.medium + c.low)} ${pick('ملاحظة', 'findings')}</div></div>
         <div class="card-pad stack" style="gap:10px">
@@ -849,6 +909,7 @@ async function renderDocuments() {
     </div>`);
   if (LAST_DOC_RESULT) { const el = document.getElementById('docResult'); if (el) el.innerHTML = LAST_DOC_RESULT; }
   if (LAST_ANALYSIS && document.getElementById('fieldsCard')) wireFieldsPanel(LAST_ANALYSIS);
+  if (LAST_ANALYSIS && document.getElementById('compareCard')) wireComparePanel(LAST_ANALYSIS);
   const analyze = async (text, name, mime, ocr) => {
     setDocResult(`<div class="card card-pad stack"><div class="skel" style="width:45%"></div><div class="skel" style="width:88%"></div><div class="tiny muted">${t('analyzing')}</div></div>`);
     try {
@@ -862,6 +923,7 @@ async function renderDocuments() {
         ${analysisHtml({ ...res.analysis, document_id: res.document.id }, res.analysis.flags || [], name)}`);
       LAST_ANALYSIS = { ...res.analysis, document_id: res.document.id };
       wireFieldsPanel(LAST_ANALYSIS);
+      wireComparePanel(LAST_ANALYSIS);
       $('#attachCase').addEventListener('change', async (e) => {
         if (!e.target.value) return;
         await api('/api/documents/' + res.document.id, { method: 'PATCH', body: { case_id: e.target.value } }).catch(async () => {
@@ -919,6 +981,7 @@ async function renderDocuments() {
     $('#docResult').innerHTML = analysisHtml(a, findings, res.document.name);
     LAST_ANALYSIS = a;
     wireFieldsPanel(a);
+    wireComparePanel(a);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }));
 }

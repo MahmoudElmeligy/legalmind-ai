@@ -251,7 +251,7 @@ const RULES = [
 
 const SEV_ORDER = { high: 0, medium: 1, low: 2 };
 
-function splitClauses(text) {
+export function splitClauses(text) {
   const t = String(text || '').replace(/\r/g, '');
   const byArticle = t.split(/(?=^\s*(?:المادة|البند|الماده)\s)/m).map((s) => s.trim()).filter(Boolean);
   let parts = byArticle.length > 1 ? byArticle : t.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean);
@@ -307,6 +307,46 @@ export function extractEntities(text) {
 }
 
 /* key contract fields, each tied to the clause it came from */
+export function compareToTemplate(docClauses, tpl) {
+  const docs = (docClauses || []).map((c) => ({ i: c.i, text: String(c.text || ''), toks: tokens(c.text) }));
+  const used = new Set();
+  const rows = [];
+  for (const tc of (tpl && tpl.clauses) || []) {
+    const tt = tokens(tc.t_ar);
+    if (!tt.length) continue;
+    const set = new Set(tt);
+    let best = null;
+    for (const d of docs) {
+      if (!d.toks.length) continue;
+      let hit = 0;
+      for (const t of new Set(d.toks)) if (set.has(t)) hit += 1;
+      const cov = hit / set.size;
+      if (!best || cov > best.cov) best = { d, cov };
+    }
+    const cov = best ? best.cov : 0;
+    if (cov >= 0.45 && best) {
+      used.add(best.d.i);
+      rows.push({ heading: tc.h_ar, heading_en: tc.h_en, status: 'present', coverage: Math.round(cov * 100), clause_index: best.d.i, clause_text: best.d.text.slice(0, 400), template_text: tc.t_ar.slice(0, 400) });
+    } else if (cov >= 0.22 && best) {
+      used.add(best.d.i);
+      rows.push({ heading: tc.h_ar, heading_en: tc.h_en, status: 'altered', coverage: Math.round(cov * 100), clause_index: best.d.i, clause_text: best.d.text.slice(0, 400), template_text: tc.t_ar.slice(0, 400) });
+    } else {
+      rows.push({ heading: tc.h_ar, heading_en: tc.h_en, status: 'missing', coverage: Math.round(cov * 100), clause_index: null, clause_text: '', template_text: tc.t_ar.slice(0, 400) });
+    }
+  }
+  const extra = docs.filter((d) => !used.has(d.i)).map((d) => ({ clause_index: d.i, clause_text: d.text.slice(0, 400) }));
+  const counts = { present: 0, altered: 0, missing: 0, extra: extra.length };
+  for (const r of rows) counts[r.status] += 1;
+  return {
+    template_id: tpl && tpl.id,
+    template_title: tpl && tpl.title_ar,
+    method: 'lexical',
+    note_ar: 'مقارنة لفظية بين بنود مستندك وبنود النموذج: تكشف البنود الغائبة أو المختلفة، وليست حكمًا قانونيًا على الصلاحية.',
+    note_en: 'A word-level comparison between your document and the template: it shows missing or different clauses. It is not a legal opinion.',
+    counts, rows, extra,
+  };
+}
+
 export function extractFields(clauses) {
   const out = [];
   const push = (field, value, c, why) => {

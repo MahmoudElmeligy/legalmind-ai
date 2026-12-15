@@ -1,5 +1,5 @@
 // LegalMind AI — Worker: auth, per-account data in D1, corpus retrieval, analysis.
-import { meta, search, ask, analyze, templateText } from './legal.js';
+import { meta, search, ask, analyze, templateText, compareToTemplate, splitClauses } from './legal.js';
 import { hashPassword, verifyPassword, sha256, randomToken, sessionCookie, clearCookie, readCookie, validEmail, SESSION_COOKIE, SESSION_DAYS } from './auth.js';
 import { randomHex, deriveKeyFromPassword, deriveSessionKey, newDek, importDek, aesEncrypt, aesDecrypt, encText, decText } from './auth.js';
 
@@ -445,6 +445,28 @@ async function route(request, env) {
           const ana = await env.DB.prepare('SELECT * FROM analyses WHERE document_id = ? AND user_id = ? ORDER BY created_at DESC').bind(id, user.id).first();
           const findings = ana ? (await env.DB.prepare('SELECT * FROM findings WHERE analysis_id = ? AND user_id = ?').bind(ana.id, user.id).all()).results : [];
           return json({ document: doc, analysis: ana, findings });
+        }
+        if (method === 'POST' && path.endsWith('/compare')) {
+          const b = await body();
+          const tplId = str(b.template_id, 40);
+          const tpl = templateText(tplId);
+          if (!tpl) return json({ error: 'unknown-template' }, 400);
+          const doc = await env.DB.prepare('SELECT id, text, text_enc FROM documents WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          if (!doc) return json({ error: 'not-found' }, 404);
+          let docText = doc.text || '';
+          if (doc.text_enc) {
+            const dek = await userDek(user);
+            try { docText = dek ? await decText(dek, doc.text_enc) : ''; } catch (e) { docText = ''; }
+          }
+          if (!docText) return json({ error: 'no-text' }, 409);
+          const ana = await env.DB.prepare('SELECT id, stats FROM analyses WHERE document_id = ? AND user_id = ? ORDER BY created_at DESC').bind(id, user.id).first();
+          if (!ana) return json({ error: 'not-found' }, 404);
+          const result = compareToTemplate(splitClauses(docText), tpl);
+          let stats = {};
+          try { stats = JSON.parse(ana.stats || '{}'); } catch (e) { stats = {}; }
+          stats.compare = result;
+          await env.DB.prepare('UPDATE analyses SET stats = ? WHERE id = ? AND user_id = ?').bind(JSON.stringify(stats), ana.id, user.id).run();
+          return json({ ok: true, compare: result });
         }
         if (method === 'PATCH' && path.endsWith('/fields')) {
           const b = await body();

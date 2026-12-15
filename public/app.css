@@ -260,3 +260,9 @@ html[data-theme="dark"] .legal-quote{background:#101A16;border-color:var(--line)
 .top-strip a:hover{text-decoration:underline}
 .privacy-page{max-width:820px;margin:0 auto;padding:28px 20px 60px}
 .privacy-page h1{font-size:24px;margin-top:22px}
+
+/* template compare */
+.field-row{border-top:1px solid var(--line);padding:10px 0}
+.field-row:first-child{border-top:0}
+.cmp-box{font-family:var(--serif);font-size:13.5px;line-height:1.9;padding:8px 12px;margin-top:6px;border:1px solid var(--line);border-radius:8px;background:var(--paper-2);white-space:normal;overflow-wrap:anywhere}
+html[data-theme="dark"] .cmp-box{background:#101A16}
