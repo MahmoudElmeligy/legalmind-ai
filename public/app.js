@@ -304,10 +304,12 @@ function showPrivacy() {
   el.innerHTML = `<div class="card card-pad stack" style="max-width:640px;margin:auto">
     <div class="row"><h2 style="font-size:16px">${pick('الخصوصية والبيانات', 'Privacy & data')}</h2><span class="spacer"></span><button class="btn ghost sm" id="closePriv">x</button></div>
     ${rows.map(([h, b]) => `<div><div class="eyebrow">${esc(h)}</div><div class="small" style="margin-top:3px">${esc(b)}</div></div>`).join('')}
+    <div class="row" style="gap:8px"><button class="btn sm" id="openDataPage">${pick('صفحة كاملة عن معالجة البيانات', 'Full data-handling page')}</button></div>
     <div class="tiny muted">Workers AI data usage: developers.cloudflare.com/workers-ai/platform/data-usage/</div>
   </div>`;
   document.body.appendChild(el);
   el.addEventListener('click', (e) => { if (e.target === el || e.target.id === 'closePriv') el.remove(); });
+  el.querySelector('#openDataPage').addEventListener('click', () => { el.remove(); location.hash = '#/privacy'; render(); });
 }
 
 async function deleteAccount() {
@@ -869,7 +871,7 @@ async function renderCases() {
         <h2 style="font-size:15px">${t('new_case')}</h2>
         <div class="grid g2">
           <div class="field"><label>${pick('العنوان', 'Title')}</label><input class="input" id="cTitle" placeholder="${t('case_title_ph')}"></div>
-          <div class="field"><label>${t('client')}</label><select class="select" id="cClient"><option value="">—</option>${WS.clients.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+          <div class="field"><label>${t('client')}</label><input class="input" id="cClient" list="clientList" placeholder="${pick('اكتب اسم العميل أو اختر', 'Type the client name or pick one')}" autocomplete="off"><datalist id="clientList">${WS.clients.map((c) => `<option value="${esc(c.name)}"></option>`).join('')}</datalist></div>
           <div class="field"><label>${t('status')}</label><select class="select" id="cStatus"><option value="open">${t('status_open')}</option><option value="active">${t('status_active')}</option><option value="closed">${t('status_closed')}</option></select></div>
           <div class="field"><label>${t('due')}</label><input class="input" id="cDue" type="date"></div>
         </div>
@@ -878,7 +880,17 @@ async function renderCases() {
     $('#saveCase').addEventListener('click', async () => {
       const title = $('#cTitle').value.trim();
       if (!title) { toast(t('case_title_ph')); return; }
-      await api('/api/cases', { method: 'POST', body: { title, client_id: $('#cClient').value || null, status: $('#cStatus').value, due_at: $('#cDue').value || null } });
+      const typed = ($('#cClient').value || '').trim();
+      let clientId = null;
+      if (typed) {
+        const found = WS.clients.find((c) => (c.name || '').trim().toLowerCase() === typed.toLowerCase());
+        if (found) clientId = found.id;
+        else {
+          const created = await api('/api/clients', { method: 'POST', body: { name: typed } });
+          clientId = created.client && created.client.id;
+        }
+      }
+      await api('/api/cases', { method: 'POST', body: { title, client_id: clientId, status: $('#cStatus').value, due_at: $('#cDue').value || null } });
       await refreshWorkspace(); toast(t('saved')); renderCases();
     });
   });
@@ -1148,8 +1160,50 @@ async function renderUsers() {
   }));
 }
 
+/* ------------------------------------------------------------------ data handling page (public) */
+function renderPrivacyPage() {
+  document.documentElement.dir = isAR() ? 'rtl' : 'ltr';
+  document.documentElement.lang = LANG;
+  document.title = `LegalMind AI - ${pick('كيف تُعالج بياناتك', 'How your data is handled')}`;
+  const S = isAR() ? [
+    ['ما يُخزَّن', 'النص المستخرج من مستنداتك فقط، مع اسم المستند وعدد الكلمات. الملف الأصلي لا يُرفع إلى أي خادم: التحويل إلى نص وOCR يحدثان داخل متصفحك.'],
+    ['أين يُخزَّن', 'في قاعدة بيانات Cloudflare D1 مرتبطة بحسابك، ونص المستند مشفّر بمفتاح AES-256-GCM خاص بحسابك. المفتاح نفسه محفوظ مشفّرًا مرتين: مرة بمفتاح مشتق من كلمة مرورك، ومرة بمفتاح مشتق من جلسة الدخول الحالية.'],
+    ['من يمكنه قراءته', 'أنت فقط أثناء جلوسك على حسابك. لا يقرأه مدير النظام: لوحة المستخدمين تعرض الحسابات والأدوار فقط. ومن يملك نسخة من قاعدة البيانات دون كلمة مرورك أو جلستك لا يستطيع فك التشفير.'],
+    ['ما يُرسل إلى مزوّد النموذج', 'عند التحليل أو السؤال يُرسل نص المستند أو سؤالك إلى Cloudflare Workers AI لتوليد الملخص أو الإجابة. تذكر Cloudflare عدم الاحتفاظ بالمدخلات أو المخرجات بعد تنفيذ الطلب، وعدم استخدام المحتوى لتدريب النماذج.'],
+    ['ما لا نفعله', 'لا توجد أدوات تحليلات أو تتبّع خارجية، ولا سجلات للطلبات تحتوي نصًا.'],
+    ['الحذف', 'حذف المستند يمحو نصه وتحليله وملاحظاته فورًا. وحذف الحساب يمحو كل صفوفك: العملاء والقضايا والمهام والمستندات والتحليلات والبحث.'],
+    ['حدود هذه المرحلة', 'المنصة في مرحلة تجريبية ولا توجد اتفاقية معالجة بيانات رسمية. الملخصات والملاحظات المشتقة من التحليل ما زالت مخزّنة غير مشفّرة. لذلك: احجب أو استبدل بيانات العملاء الحقيقية قبل الرفع، ولا ترفع ملفات لا يجوز لك مشاركتها.'],
+  ] : [
+    ['What is stored', 'Only the text extracted from your documents, with the document name and word count. The original file is never uploaded: parsing and OCR happen inside your browser.'],
+    ['Where it is stored', 'In a Cloudflare D1 database tied to your account, with the document text encrypted using an AES-256-GCM key unique to your account. That key is itself stored encrypted twice: once under a key derived from your password, once under a key derived from your current session.'],
+    ['Who can read it', 'Only you, while signed in. The administrator cannot: the users page shows accounts and roles only. Anyone holding a copy of the database without your password or your session cannot decrypt it.'],
+    ['What goes to the model provider', 'For an analysis or a question, the document text or your question is sent to Cloudflare Workers AI to produce the summary or answer. Cloudflare states that inputs and outputs are not retained after the request completes and that content is not used to train models.'],
+    ['What we do not do', 'No third-party analytics or tracking, and no request logs containing your text.'],
+    ['Deletion', 'Deleting a document erases its text, analysis and findings immediately. Deleting your account erases every row you own: clients, cases, tasks, documents, analyses and searches.'],
+    ['Limits of this stage', 'This is a demo-stage platform with no formal data processing agreement. The summaries and findings derived from an analysis are still stored unencrypted. So: redact or replace real client details before uploading, and do not upload files you are not entitled to share.'],
+  ];
+  $('#app').className = 'auth-root';
+  $('#app').innerHTML = `
+    <div class="top-strip">${pick('تطوير <a href="' + PORTFOLIO + '" target="_blank" rel="noopener">المهندس محمود المليجي</a>', 'Developed by <a href="' + PORTFOLIO + '" target="_blank" rel="noopener">Eng. Mahmoud Elmeligy</a>')}</div>
+    <div class="privacy-page">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div class="brand"><div class="brand-mark">${icon('risk')}</div><div><div class="brand-name">LegalMind AI</div><div class="brand-sub">${t('brandSub')}</div></div></div>
+        <div class="row"><button class="theme-btn" id="themeBtn">${document.documentElement.dataset.theme === 'dark' ? '☀' : '☾'}</button>
+        <button class="btn ghost sm" id="backHome">${pick('رجوع', 'Back')}</button></div>
+      </div>
+      <h1>${pick('كيف تُعالج بياناتك', 'How your data is handled')}</h1>
+      <div class="stack" style="gap:14px;margin-top:14px">
+        ${S.map(([h, b]) => `<div class="card card-pad"><div class="eyebrow">${esc(h)}</div><p class="small" style="margin-top:6px">${esc(b)}</p></div>`).join('')}
+      </div>
+      <div class="tiny muted" style="margin-top:14px">${pick('أداة بحث وإنتاجية، وليست استشارة قانونية.', 'A research and productivity tool, not legal advice.')}</div>
+    </div>`;
+  $('#themeBtn').addEventListener('click', toggleTheme);
+  $('#backHome').addEventListener('click', () => { location.hash = '#/assistant'; render(); });
+}
+
 /* ------------------------------------------------------------------ router + boot */
 async function render() {
+  if ((location.hash || '').replace('#/', '') === 'privacy') return renderPrivacyPage();
   if (!ME) {
     try { const me = await api('/api/me'); ME = me.user; await refreshWorkspace(); }
     catch (e) { ME = null; return renderAuth(); }
