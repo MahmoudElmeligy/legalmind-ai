@@ -196,7 +196,6 @@ async function activeWs(env, user) {
   }
   return m;
 }
-/* the workspace key, unwrapped through the signed-in member's own document key */
 /* the member's private key, unlocked for this session only */
 async function memberPriv(user) {
   if (!user || !user.priv_sess || !user.__token) return null;
@@ -209,24 +208,60 @@ async function memberPriv(user) {
   }
 }
 
-async function wsKey(env, user, membership) {
-  if (!membership) return null;
-  const dek = await userDek(user);
-  if (!dek) return null;
-  if (membership.wkey_enc) {
-    try {
-      const raw = await aesDecrypt(dek, membership.wkey_enc);
-      return await importDek(raw);
-    } catch (e) {
-      return null;
+/* the workspace key for the signed-in member: RSA-wrapped per member, unwrapped with their session private key */
+async function memberWsKey(env, user, membership) {
+  try {
+    if (!membership) return null;
+    const priv = await memberPriv(user);
+    if (!priv) return null;
+    if (membership.wkey_enc) {
+      try {
+        const raw = await unwrapKeyWith(priv, membership.wkey_enc);
+        return await importDek(raw);
+      } catch (e) {
+        return null;
+      }
     }
+    if (membership.role !== 'owner' && membership.role !== 'admin') return null;
+    if (!user.pub_key) return null;
+    const raw = crypto.getRandomValues(new Uint8Array(32));
+    const wrapped = await wrapKeyFor(user.pub_key, raw);
+    await env.DB.prepare('UPDATE workspace_members SET wkey_enc = ? WHERE workspace_id = ? AND user_id = ?').bind(wrapped, membership.workspace_id, membership.user_id).run();
+    return await importDek(raw);
+  } catch (e) {
+    try { globalThis.__keyErr = String((e && e.message) || e); } catch (e2) {}
+    return null;
   }
-  if (membership.role !== 'owner' && membership.role !== 'admin') return null;
-  const raw = newDek();
-  const wrapped = await aesEncrypt(dek, raw);
-  await env.DB.prepare('UPDATE workspace_members SET wkey_enc = ? WHERE workspace_id = ? AND user_id = ?').bind(wrapped, membership.workspace_id, membership.user_id).run();
-  return importDek(raw);
 }
+
+/* give every member without a wrapped workspace key one, using their public key */
+async function handoffKeys(env, user, membership) {
+  try { return await handoffKeysInner(env, user, membership); } catch (e) { try { globalThis.__keyErr = 'handoff: ' + String((e && e.message) || e); } catch (e2) {} }
+}
+async function handoffKeysInner(env, user, membership) {
+  if (!membership || (membership.role !== 'owner' && membership.role !== 'admin')) return;
+  const priv = await memberPriv(user);
+  if (!priv) return;
+  let raw = null;
+  if (membership.wkey_enc) {
+    try { raw = await unwrapKeyWith(priv, membership.wkey_enc); } catch (e) { return; }
+  } else {
+    raw = crypto.getRandomValues(new Uint8Array(32));
+    try {
+      const selfWrapped = await wrapKeyFor(user.pub_key, raw);
+      await env.DB.prepare('UPDATE workspace_members SET wkey_enc = ? WHERE workspace_id = ? AND user_id = ?').bind(selfWrapped, membership.workspace_id, membership.user_id).run();
+    } catch (e) { return; }
+  }
+  const pending = await env.DB.prepare("SELECT m.user_id, u.pub_key FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? AND m.removed_at IS NULL AND m.wkey_enc IS NULL AND u.pub_key IS NOT NULL").bind(membership.workspace_id).all();
+  for (const row of pending.results || []) {
+    try {
+      const wrapped = await wrapKeyFor(row.pub_key, raw);
+      await env.DB.prepare('UPDATE workspace_members SET wkey_enc = ? WHERE workspace_id = ? AND user_id = ?').bind(wrapped, membership.workspace_id, row.user_id).run();
+    } catch (e) { /* one member failing must not block the others */ }
+  }
+}
+/* the workspace key for the signed-in member, unwrapping with their private key if needed */
+
 
 /* the account's document key, unwrapped from the live session */
 async function userDek(user) {
@@ -249,7 +284,7 @@ async function workspace(env, user) {
     env.DB.prepare('SELECT * FROM clients WHERE user_id = ? ORDER BY created_at DESC').bind(user.id).all(),
     env.DB.prepare('SELECT * FROM cases WHERE user_id = ? ORDER BY opened_at DESC').bind(user.id).all(),
     env.DB.prepare('SELECT * FROM tasks WHERE user_id = ? ORDER BY created_at ASC').bind(user.id).all(),
-    env.DB.prepare('SELECT id, case_id, name, mime, chars, created_at FROM documents WHERE user_id = ? ORDER BY created_at DESC').bind(user.id).all(),
+    env.DB.prepare('SELECT id, case_id, name, mime, chars, created_at FROM documents WHERE workspace_id = (SELECT COALESCE(active_ws, (SELECT id FROM workspaces WHERE owner_user_id = ?)) FROM users WHERE id = ?) ORDER BY created_at DESC').bind(user.id, user.id).all(),
     env.DB.prepare('SELECT id, document_id, summary, summary_mode, clauses, high, medium, low, entities, stats, created_at FROM analyses WHERE user_id = ? ORDER BY created_at DESC').bind(user.id).all(),
     env.DB.prepare('SELECT q, results, created_at FROM searches WHERE user_id = ? ORDER BY created_at DESC LIMIT 40').bind(user.id).all(),
   ]);
@@ -362,6 +397,12 @@ async function route(request, env) {
           const privSess = await aesEncrypt(skS, new TextEncoder().encode(kp.priv));
           await env.DB.prepare('UPDATE users SET pub_key = ?, priv_pw = ?, priv_sess = ? WHERE id = ?').bind(kp.pub, privPw, privSess, user.id).run();
         } catch (e) { /* key provisioning must never block signup */ }
+        try {
+          const wsId = uid('ws');
+          await env.DB.prepare('INSERT INTO workspaces (id, name, owner_user_id, created_at) VALUES (?,?,?,?)').bind(wsId, (user.name || 'مساحة العمل') + ' — مساحة العمل', user.id, now()).run();
+          await env.DB.prepare("INSERT INTO workspace_members (workspace_id, user_id, role, wkey_enc, joined_at) VALUES (?,?,'owner',NULL,?)").bind(wsId, user.id, now()).run();
+          await env.DB.prepare('UPDATE users SET active_ws = ? WHERE id = ?').bind(wsId, user.id).run();
+        } catch (e) { /* workspace provisioning must never block signup */ }
         await audit(env, user.id, 'account.create', 'user', user.id);
         return json({ user: publicUser(user) }, 201, { 'set-cookie': sessionCookie(token) });
       }
@@ -484,7 +525,11 @@ async function route(request, env) {
         const rows = await env.DB.prepare('SELECT ts, action, target_type, target_id, meta FROM audit_log WHERE user_id = ? ORDER BY ts DESC LIMIT ?').bind(user.id, limit).all();
         return json({ events: rows.results || [] });
       }
-      if (path === '/api/workspace') return json(await workspace(env, user));
+      if (path === '/api/workspace') {
+        const wsmW = await activeWs(env, user);
+        if (wsmW) await handoffKeys(env, user, wsmW);
+        return json(await workspace(env, user));
+      }
       if (path === '/api/analytics') return json(await analytics(env, user));
 
       if (path === '/api/shares' && method === 'GET') {
@@ -497,6 +542,105 @@ async function route(request, env) {
         if (!changed(res)) return json({ error: 'not-found' }, 404);
         await audit(env, user.id, 'share.revoke', 'share', sid);
         return json({ ok: true });
+      }
+      if (path === '/api/team' && method === 'GET') {
+        const m = await activeWs(env, user);
+        if (!m) return json({ error: 'no-workspace' }, 409);
+        await handoffKeys(env, user, m);
+        const ws = await env.DB.prepare('SELECT id, name, owner_user_id, created_at FROM workspaces WHERE id = ?').bind(m.workspace_id).first();
+        const members = await env.DB.prepare('SELECT m.user_id, m.role, m.joined_at, m.wkey_enc, u.name, u.email FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? AND m.removed_at IS NULL ORDER BY m.joined_at ASC').bind(m.workspace_id).all();
+        const invites = await env.DB.prepare('SELECT id, email, role, expires_at, accepted_at FROM workspace_invites WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 50').bind(m.workspace_id).all();
+        return json({
+          workspace: ws ? { id: ws.id, name: ws.name, owner_user_id: ws.owner_user_id } : null,
+          me: { role: m.role, user_id: user.id },
+          members: (members.results || []).map((x) => ({ user_id: x.user_id, name: x.name, email: x.email, role: x.role, joined_at: x.joined_at, key_ready: !!x.wkey_enc })),
+          invites: invites.results || [],
+          key_error: globalThis.__keyErr || null,
+        });
+      }
+      if (path === '/api/team/invites' && method === 'POST') {
+        const m = await activeWs(env, user);
+        if (!m) return json({ error: 'no-workspace' }, 409);
+        if (m.role !== 'owner' && m.role !== 'admin') return json({ error: 'forbidden' }, 403);
+        const b = await body();
+        const email = String(b.email || '').trim().toLowerCase().slice(0, 254);
+        const role = ['admin', 'lawyer', 'viewer'].includes(b.role) ? b.role : 'viewer';
+        if (!validEmail(email)) return json({ error: 'invalid-email' }, 400);
+        const token = randomHex(32);
+        const id = uid('inv');
+        const exp = new Date(Date.now() + 7 * 864e5).toISOString();
+        await env.DB.prepare('INSERT INTO workspace_invites (id, workspace_id, email, role, token_hash, expires_at, created_at) VALUES (?,?,?,?,?,?,?)')
+          .bind(id, m.workspace_id, email, role, await sha256(token), exp, now()).run();
+        await audit(env, user.id, 'team.invite', 'workspace', m.workspace_id, email + ' ' + role);
+        return json({ invite: { id, email, role, expires_at: exp, token, url: new URL(request.url).origin + '/?invite=' + token } }, 201);
+      }
+      if (path.startsWith('/api/team/members/') && method === 'DELETE') {
+        const m = await activeWs(env, user);
+        if (!m) return json({ error: 'no-workspace' }, 409);
+        if (m.role !== 'owner' && m.role !== 'admin') return json({ error: 'forbidden' }, 403);
+        const targetId = path.split('/')[4];
+        const target = await env.DB.prepare('SELECT user_id, role FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND removed_at IS NULL').bind(m.workspace_id, targetId).first();
+        if (!target) return json({ error: 'not-found' }, 404);
+        if (target.role === 'owner') return json({ error: 'cannot-remove-owner' }, 409);
+        // 1. mark the workspace as rotating, so nothing looks finished while the pass runs
+        await env.DB.prepare('UPDATE workspaces SET rotation_state = ? WHERE id = ?').bind('rotating', m.workspace_id).run();
+        // 2. drop the member immediately: they lose access to the workspace on their next request
+        await env.DB.prepare('UPDATE workspace_members SET removed_at = ?, wkey_enc = NULL WHERE workspace_id = ? AND user_id = ?').bind(now(), m.workspace_id, targetId).run();
+        // 3. rotate the workspace key and re-encrypt every document in the workspace
+        const priv = await memberPriv(user);
+        const mine = await env.DB.prepare('SELECT wkey_enc FROM workspace_members WHERE workspace_id = ? AND user_id = ?').bind(m.workspace_id, user.id).first();
+        if (!priv || !mine || !mine.wkey_enc) {
+          await env.DB.prepare('UPDATE workspaces SET rotation_state = ? WHERE id = ?').bind('rotation-failed-no-key', m.workspace_id).run();
+          return json({ error: 'rotation-failed', detail: 'owner-key-unavailable' }, 409);
+        }
+        let oldRaw;
+        try { oldRaw = await unwrapKeyWith(priv, mine.wkey_enc); } catch (e) { return json({ error: 'rotation-failed', detail: 'unwrap' }, 409); }
+        const oldKey = await importDek(oldRaw);
+        const newRaw = crypto.getRandomValues(new Uint8Array(32));
+        const newKey = await importDek(newRaw);
+        const docs = await env.DB.prepare('SELECT id, text_enc FROM documents WHERE workspace_id = ?').bind(m.workspace_id).all();
+        let rotated = 0; const failed = [];
+        for (const d of docs.results || []) {
+          if (!d.text_enc) { rotated += 1; continue; }
+          try {
+            const plain = await decText(oldKey, d.text_enc);
+            const re = await encText(newKey, plain);
+            await env.DB.prepare('UPDATE documents SET text_enc = ? WHERE id = ? AND workspace_id = ?').bind(re, d.id, m.workspace_id).run();
+            rotated += 1;
+          } catch (e) { failed.push(d.id); }
+        }
+        if (failed.length) {
+          await env.DB.prepare('UPDATE workspaces SET rotation_state = ? WHERE id = ?').bind('rotation-failed:' + failed.length, m.workspace_id).run();
+          return json({ error: 'rotation-incomplete', failed: failed.length, rotated }, 409);
+        }
+        // 4. wrap the new key for the remaining members, and only then call the removal complete
+        const remaining = await env.DB.prepare("SELECT m.user_id, u.pub_key FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? AND m.removed_at IS NULL AND u.pub_key IS NOT NULL").bind(m.workspace_id).all();
+        for (const row of remaining.results || []) {
+          const wrapped = await wrapKeyFor(row.pub_key, newRaw);
+          await env.DB.prepare('UPDATE workspace_members SET wkey_enc = ? WHERE workspace_id = ? AND user_id = ?').bind(wrapped, m.workspace_id, row.user_id).run();
+        }
+        await env.DB.prepare('UPDATE workspaces SET rotation_state = NULL WHERE id = ?').bind(m.workspace_id).run();
+        await audit(env, user.id, 'team.remove', 'workspace', m.workspace_id, targetId + ' rotated ' + rotated + ' documents');
+        return json({ ok: true, rotated, failed: 0 });
+      }
+      if (path === '/api/team/accept' && method === 'POST') {
+        const b = await body();
+        const token = String(b.token || '').trim();
+        if (!/^[a-f0-9]{64}$/.test(token)) return json({ error: 'bad-invite' }, 400);
+        const inv = await env.DB.prepare('SELECT * FROM workspace_invites WHERE token_hash = ?').bind(await sha256(token)).first();
+        if (!inv || inv.accepted_at) return json({ error: 'bad-invite' }, 404);
+        if (String(inv.expires_at) <= now()) return json({ error: 'expired' }, 410);
+        if (String(user.email).toLowerCase() !== String(inv.email).toLowerCase()) return json({ error: 'wrong-account' }, 403);
+        const exists = await env.DB.prepare('SELECT user_id FROM workspace_members WHERE workspace_id = ? AND user_id = ?').bind(inv.workspace_id, user.id).first();
+        if (exists) {
+          await env.DB.prepare('UPDATE workspace_members SET removed_at = NULL, role = ? WHERE workspace_id = ? AND user_id = ?').bind(inv.role, inv.workspace_id, user.id).run();
+        } else {
+          await env.DB.prepare('INSERT INTO workspace_members (workspace_id, user_id, role, wkey_enc, joined_at) VALUES (?,?,?,NULL,?)').bind(inv.workspace_id, user.id, inv.role, now()).run();
+        }
+        await env.DB.prepare('UPDATE workspace_invites SET accepted_at = ?, accepted_by = ? WHERE id = ?').bind(now(), user.id, inv.id).run();
+        await env.DB.prepare('UPDATE users SET active_ws = ? WHERE id = ?').bind(inv.workspace_id, user.id).run();
+        await audit(env, user.id, 'team.join', 'workspace', inv.workspace_id, inv.role);
+        return json({ ok: true, workspace_id: inv.workspace_id, role: inv.role });
       }
       if (path === '/api/memos' && method === 'GET') {
         const rows = await env.DB.prepare('SELECT id, title, case_id, created_at, updated_at FROM memos WHERE user_id = ? ORDER BY updated_at DESC LIMIT 200').bind(user.id).all();
@@ -659,6 +803,9 @@ async function route(request, env) {
 
       /* ---- documents + analysis ---- */
       if (path === '/api/documents' && method === 'POST') {
+        const wsmC = await activeWs(env, user);
+        if (!wsmC) return json({ error: 'no-workspace' }, 409);
+        if (!ROLE_WRITE.has(wsmC.role)) return json({ error: 'forbidden' }, 403);
         const limitedDoc = await tooMany(env, 'doc:' + user.id, 30, 600);
         if (limitedDoc) return limitedDoc;
         const b = await body();
@@ -673,10 +820,11 @@ async function route(request, env) {
         const result = await analyze(env, text, b.lang === 'en' ? 'en' : 'ar');
         const docId = uid('doc');
         const analysisId = uid('ana');
-        const dek = await userDek(user);
+        const wkeyC = await memberWsKey(env, user, wsmC);
+        const dek = wkeyC || (await userDek(user));
         const textEnc = dek ? await encText(dek, text.slice(0, 100000)) : null;
-        await env.DB.prepare('INSERT INTO documents (id, user_id, case_id, name, mime, chars, text, text_enc, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
-          .bind(docId, user.id, caseId, String(b.name || 'document').slice(0, 160), String(b.mime || '').slice(0, 80), text.length, textEnc ? '' : text.slice(0, 100000), textEnc, now()).run();
+        await env.DB.prepare('INSERT INTO documents (id, user_id, case_id, name, mime, chars, text, text_enc, created_at, workspace_id) VALUES (?,?,?,?,?,?,?,?,?,?)')
+          .bind(docId, user.id, caseId, String(b.name || 'document').slice(0, 160), String(b.mime || '').slice(0, 80), text.length, textEnc ? '' : text.slice(0, 100000), textEnc, now(), wsmC.workspace_id).run();
         await env.DB.prepare('INSERT INTO analyses (id, user_id, document_id, summary, summary_mode, clauses, high, medium, low, entities, stats, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
           .bind(analysisId, user.id, docId, await encD(dek, result.summary), result.summary_mode, result.clauses, result.counts.high, result.counts.medium, result.counts.low, JSON.stringify(result.entities), JSON.stringify(result.stats), now()).run();
         for (const f of result.flags) {
@@ -701,10 +849,15 @@ async function route(request, env) {
           return json({ ok: true });
         }
         if (method === 'GET') {
-          const doc = await env.DB.prepare('SELECT id, case_id, name, mime, chars, text, text_enc, created_at FROM documents WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          const wsm = await activeWs(env, user);
+          if (!wsm) return json({ error: 'not-found' }, 404);
+          if (wsm.role === 'viewer') return json({ error: 'forbidden' }, 403);
+          await handoffKeys(env, user, wsm);
+          const doc = await env.DB.prepare('SELECT id, case_id, name, mime, chars, text, text_enc, created_at, workspace_id FROM documents WHERE id = ? AND workspace_id = ?').bind(id, wsm.workspace_id).first();
           if (!doc) return json({ error: 'not-found' }, 404);
           if (doc.text_enc) {
-            const dek = await userDek(user);
+            const wkey = await memberWsKey(env, user, wsm);
+            const dek = wkey || (await userDek(user));
             try {
               doc.text = dek ? await decText(dek, doc.text_enc) : '';
             } catch (e) {
