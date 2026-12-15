@@ -1,0 +1,108 @@
+-- LegalMind AI schema (D1 / SQLite)
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'lawyer',
+  password_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  user_agent TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS clients (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  email TEXT,
+  phone TEXT,
+  notes TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_clients_user ON clients(user_id);
+
+CREATE TABLE IF NOT EXISTS cases (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  client_id TEXT,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open',
+  matter TEXT,
+  opened_at TEXT NOT NULL,
+  due_at TEXT,
+  notes TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_cases_user ON cases(user_id);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  case_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  done INTEGER NOT NULL DEFAULT 0,
+  due_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_user ON tasks(user_id);
+CREATE INDEX IF NOT EXISTS idx_tasks_case ON tasks(case_id);
+
+CREATE TABLE IF NOT EXISTS documents (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  case_id TEXT,
+  name TEXT NOT NULL,
+  mime TEXT,
+  chars INTEGER NOT NULL DEFAULT 0,
+  text TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_documents_user ON documents(user_id);
+
+CREATE TABLE IF NOT EXISTS analyses (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  document_id TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  summary_mode TEXT NOT NULL,
+  clauses INTEGER NOT NULL DEFAULT 0,
+  high INTEGER NOT NULL DEFAULT 0,
+  medium INTEGER NOT NULL DEFAULT 0,
+  low INTEGER NOT NULL DEFAULT 0,
+  entities TEXT,
+  stats TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_analyses_user ON analyses(user_id);
+CREATE INDEX IF NOT EXISTS idx_analyses_doc ON analyses(document_id);
+
+CREATE TABLE IF NOT EXISTS findings (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  analysis_id TEXT NOT NULL,
+  rule TEXT NOT NULL,
+  severity TEXT NOT NULL,
+  title TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  questions TEXT,
+  clause_index INTEGER,
+  clause_text TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_findings_user ON findings(user_id);
+CREATE INDEX IF NOT EXISTS idx_findings_analysis ON findings(analysis_id);
+
+CREATE TABLE IF NOT EXISTS searches (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  q TEXT NOT NULL,
+  results INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_searches_user ON searches(user_id);

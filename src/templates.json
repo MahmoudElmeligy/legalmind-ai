@@ -1,6 +1,6 @@
 {
-  "note_ar": "نماذج عقود تجريبية صيغت خصيصًا لهذا العرض. ليست عقودًا حقيقية ولا تُستخدم كصيغة قانونية جاهزة.",
-  "note_en": "Demo contract templates written for this showcase. Not real contracts and not legal templates.",
+  "note_ar": "قوالب عقود للبدء منها: تحتوي بنودًا مقصودة عالية الخطورة لتوضيح ما يجب مراجعته. عدّلها مع محامٍ قبل الاستخدام.",
+  "note_en": "Starter contract templates: they contain deliberately risky clauses to show what to review. Have a lawyer revise them before use.",
   "templates": [
     {
       "id": "tpl-lease",

@@ -3,148 +3,150 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = (n) => new Intl.NumberFormat(document.documentElement.lang === 'en' ? 'en-US' : 'ar-EG').format(n ?? 0);
-const daysAgo = (n) => new Date(Date.now() - n * 864e5).toISOString();
+const dstr = (iso) => (iso ? String(iso).slice(0, 10) : '');
 
 /* ------------------------------------------------------------------ i18n */
 const I = {
   ar: {
     brandSub: 'منصة بحث قانوني', nav_workspace: 'مساحة العمل', nav_data: 'البيانات',
     assistant: 'المساعد القانوني', documents: 'تحليل المستندات', search: 'البحث القانوني', cases: 'القضايا',
-    risk: 'كشف المخاطر', analytics: 'لوحة التحليلات', users: 'المستخدمون والصلاحيات', corpus: 'المجموعة القانونية',
-    signout: 'خروج', demo: 'نسخة تجريبية',
-    signin_title: 'تسجيل الدخول', signin_lead: 'اختر حسابًا تجريبيًا للمتابعة. هذه نسخة عرض ولا تحتوي على بيانات حقيقية.',
-    signin_pick: 'الحسابات التجريبية', password: 'كلمة المرور', signin_btn: 'دخول', password_hint: 'كلمة المرور لكل الحسابات التجريبية:',
+    clients: 'العملاء', risk: 'كشف المخاطر', analytics: 'لوحة التحليلات', users: 'المستخدمون', corpus: 'المجموعة القانونية',
+    account: 'الحساب', signout: 'خروج',
+    signin_title: 'تسجيل الدخول', signup_title: 'إنشاء حساب', signin_lead: 'ادخل إلى مساحة عملك القانونية.',
+    signup_lead: 'أنشئ حسابك، وستبدأ مساحة عمل فارغة خاصة بك.',
+    email: 'البريد الإلكتروني', password: 'كلمة المرور', name: 'الاسم', signin_btn: 'دخول', signup_btn: 'إنشاء الحساب',
+    to_signup: 'ليس لديك حساب؟ أنشئ حسابًا', to_signin: 'لديك حساب؟ سجّل الدخول',
+    err_invalid_email: 'صيغة البريد غير صحيحة', err_weak: 'كلمة المرور ٨ أحرف على الأقل', err_taken: 'هذا البريد مسجّل بالفعل',
+    err_creds: 'البريد أو كلمة المرور غير صحيحة', err_missing_name: 'اكتب اسمك', err_generic: 'حدث خطأ، جرّب مرة أخرى',
     role_admin: 'مدير النظام', role_lawyer: 'محامٍ', role_researcher: 'باحث قانوني',
     auth_h2: 'ابحث في القانون المصري، واستشهد بالمادة والصفحة.',
-    auth_lead: 'LegalMind AI منصة تجريبية تجمع نصوصًا قانونية منشورة، وتربط كل إجابة بمصدرها: المستند والمادة والصفحة.',
-    auth_p1: 'أسئلة قانونية بإجابات مقيّدة بالمصادر', auth_p1b: 'كل جملة في الإجابة مرتبطة بمادة من المجموعة.',
-    auth_p2: 'تحليل عقود ومستندات', auth_p2b: 'استخراج النص، تلخيص، وكشف البنود عالية الخطورة مع سبب واضح.',
-    auth_p3: 'إدارة قضايا ومستندات', auth_p3b: 'عملاء، حالات، مواعيد، ومستندات في مكان واحد.',
+    auth_lead: 'نصوص قانونية منشورة علنًا، وكل إجابة مرتبطة بمصدرها: المستند والمادة والصفحة.',
+    auth_p1: 'أسئلة بإجابات مقيّدة بالمصادر', auth_p1b: 'كل جملة مرتبطة بمادة من المجموعة.',
+    auth_p2: 'تحليل عقود ومستندات', auth_p2b: 'استخراج النص، تلخيص، وكشف البنود عالية الخطورة.',
+    auth_p3: 'قضايا ومستندات في مكان واحد', auth_p3b: 'عملاء، حالات، مواعيد، ومستنداتك محفوظة في حسابك.',
     ask_ph: 'اكتب سؤالك القانوني… مثال: ما مدة الإخطار اللازمة لإنهاء عقد العمل غير محدد المدة؟',
     ask_btn: 'اسأل', ask_thinking: 'جارٍ البحث في المجموعة…',
-    sources: 'المواد المستند إليها', related: 'مواد ذات صلة', mode_ai: 'إجابة مولّدة من نموذج لغوي مقيّدة بالمصادر',
+    sources: 'المواد المستند إليها', mode_ai: 'إجابة مولّدة من نموذج لغوي مقيّدة بالمصادر',
     mode_ext: 'إجابة مستخرجة من نص المصادر مباشرة', mode_none: 'لا يوجد نص مطابق في المجموعة',
     no_source_note: 'المساعد لا يجيب إلا من المصادر المضمّنة، ولا يخمّن.', suggestions: 'جرّب سؤالًا:',
     answer_label: 'الإجابة', citation: 'المصدر', article: 'المادة', page: 'صفحة', open_source: 'فتح النص الأصلي',
     search_ph: 'ابحث في نصوص القوانين…', all_categories: 'كل التصنيفات', all_docs: 'كل المستندات',
     results: 'نتيجة', no_results: 'لا نتائج مطابقة. جرّب كلمات أقل أو أوسع.',
-    filter_cat: 'التصنيف', filter_doc: 'المستند', filter_year: 'السنة',
-    upload_title: 'ارفع مستندًا لتحليله', upload_hint: 'PDF أو DOCX أو TXT — يبقى الملف في متصفحك، ويُرسل النص فقط للتحليل.',
-    pick_demo: 'أو جرّب نموذجًا تجريبيًا:', analyze: 'تحليل المستند', analyzing: 'جارٍ تحليل المستند…',
-    summary: 'الملخص', clauses: 'البنود', words: 'كلمة', chars: 'حرف', reading: 'زمن القراءة',
+    filter_cat: 'التصنيف', filter_doc: 'المستند', year: 'السنة',
+    upload_title: 'ارفع مستندًا لتحليله', upload_hint: 'PDF أو DOCX أو TXT أو صورة — يُستخرج النص في متصفحك، ثم يُحلَّل ويُحفظ في حسابك.',
+    pick_template: 'أو ابدأ من نموذج عقد:', analyze: 'تحليل المستند', analyzing: 'جارٍ تحليل المستند…',
+    summary: 'الملخص', clauses: 'البنود', words: 'كلمة', chars: 'حرف',
     entities: 'بيانات مستخرجة', dates: 'تواريخ', amounts: 'مبالغ', parties: 'أطراف', emails: 'بريد إلكتروني', phones: 'هواتف', ids: 'أرقام قومية', percents: 'نسب',
     risk_high: 'خطورة عالية', risk_medium: 'خطورة متوسطة', risk_low: 'خطورة منخفضة', flags: 'ملاحظات',
     questions_for_lawyer: 'أسئلة يستحسن مناقشتها مع محامٍ', add_to_case: 'إضافة إلى قضية', saved: 'تم الحفظ',
     cases_title: 'القضايا', new_case: 'قضية جديدة', client: 'العميل', status: 'الحالة', opened: 'تاريخ الفتح', due: 'أقرب موعد',
     tasks: 'المهام', documents_attached: 'المستندات', timeline: 'السجل', no_cases: 'لا توجد قضايا بعد. أنشئ أول قضية.',
     status_open: 'مفتوحة', status_active: 'قيد العمل', status_closed: 'مغلقة', case_title_ph: 'عنوان القضية',
-    analytics_title: 'أرقام من بيانات العرض نفسها', top_topics: 'أكثر ما يُبحث عنه', by_status: 'القضايا حسب الحالة',
+    new_client: 'عميل جديد', no_clients: 'لا يوجد عملاء بعد.', client_name: 'اسم العميل', phone: 'الهاتف', notes: 'ملاحظات',
+    analytics_title: 'أرقام من حسابك', top_topics: 'أكثر ما بحثت عنه', by_status: 'القضايا حسب الحالة',
     by_severity: 'المخاطر حسب الدرجة', activity: 'النشاط آخر ٧ أيام', processed: 'مستندات محللة', avg_time: 'متوسط زمن التحليل',
-    corpus_docs: 'مستندات المجموعة', articles: 'مادة', source: 'المصدر', browse: 'تصفح',
-    users_lead: 'ثلاثة أدوار تجريبية، وكل دور يرى أقسامًا مختلفة من المنصة.',
-    permission: 'الصلاحية', demo_label: 'بيانات عرض', not_advice: 'أداة بحث وإنتاجية، وليست استشارة قانونية.',
-    footer_note: 'البيانات المعروضة تجريبية. النصوص القانونية منشورة علنًا ومصادرها مذكورة.',
-    copied: 'تم النسخ', attach: 'إرفاق', attached: 'مرفق', severity: 'الدرجة', clause_n: 'البند',
-    no_doc: 'لم يتم تحليل مستند بعد', demo_docs: 'مستندات تجريبية', template_note: 'نماذج عقود تجريبية للعرض فقط',
-    model_label: 'النموذج', retrieved: 'مادة مرشحة', pages: 'صفحة', year: 'سنة', jurisdiction: 'الاختصاص',
-    ask_again: 'سؤال آخر', clear: 'مسح', total: 'الإجمالي', role: 'الدور', email: 'البريد',
-    perms_assistant: 'المساعد القانوني', perms_docs: 'تحليل المستندات', perms_search: 'البحث القانوني',
-    perms_cases: 'إدارة القضايا', perms_risk: 'كشف المخاطر', perms_analytics: 'لوحة التحليلات', perms_users: 'إدارة المستخدمين',
-    yes: 'متاح', no: 'غير متاح', read: 'قراءة فقط', full: 'كامل',
+    corpus_docs: 'مستندات المجموعة', articles: 'مادة', source: 'المصدر',
+    users_lead: 'الأدوار تحدد ما يظهر في الواجهة، وكل حساب يرى بياناته فقط.',
+    permission: 'الصلاحية', not_advice: 'أداة بحث وإنتاجية، وليست استشارة قانونية.',
+    footer_note: 'النصوص القانونية من مصادر منشورة علنًا، ومصادرها مذكورة مع كل مادة.',
+    severity: 'الدرجة', clause_n: 'البند', no_doc: 'لم يتم تحليل مستند بعد', templates: 'نماذج عقود',
+    model_label: 'النموذج', retrieved: 'مادة مرشحة', pages: 'صفحة', jurisdiction: 'الاختصاص',
+    ask_again: 'سؤال آخر', total: 'الإجمالي', role: 'الدور', perms_assistant: 'المساعد القانوني',
+    perms_docs: 'تحليل المستندات', perms_search: 'البحث القانوني', perms_cases: 'إدارة القضايا',
+    perms_risk: 'كشف المخاطر', perms_analytics: 'لوحة التحليلات', perms_users: 'إدارة المستخدمين',
+    yes: 'متاح', no: 'غير متاح', read: 'قراءة فقط', full: 'كامل', members: 'الحسابات', change_role: 'تغيير الدور',
+    delete: 'حذف', confirm_delete: 'تأكيد الحذف', attach: 'إرفاق', save: 'حفظ', cancel: 'إلغاء',
+    no_text_layer: 'لا يوجد طبقة نص', ocr_running: 'جارٍ تشغيل OCR على الصفحات…', ocr_done: 'تم استخراج النص بالـ OCR',
+    my_documents: 'مستنداتي', open: 'فتح', workspace_empty: 'مساحة العمل فارغة. ابدأ برفع مستند أو سؤال.',
+    passwords_note: 'كلمة المرور محفوظة كتجزئة PBKDF2 مع ملح خاص لكل حساب، والجلسة على الخادم.',
   },
   en: {
     brandSub: 'Legal research workspace', nav_workspace: 'Workspace', nav_data: 'Data',
     assistant: 'Legal assistant', documents: 'Document analysis', search: 'Legal search', cases: 'Cases',
-    risk: 'Risk detection', analytics: 'Analytics', users: 'Users & roles', corpus: 'Corpus',
-    signout: 'Sign out', demo: 'Demo build',
-    signin_title: 'Sign in', signin_lead: 'Pick a demo account to continue. This is a showcase build with no real client data.',
-    signin_pick: 'Demo accounts', password: 'Password', signin_btn: 'Sign in', password_hint: 'Password for every demo account:',
+    clients: 'Clients', risk: 'Risk detection', analytics: 'Analytics', users: 'Users', corpus: 'Corpus',
+    account: 'Account', signout: 'Sign out',
+    signin_title: 'Sign in', signup_title: 'Create account', signin_lead: 'Sign in to your legal workspace.',
+    signup_lead: 'Create your account and start with an empty workspace of your own.',
+    email: 'Email', password: 'Password', name: 'Name', signin_btn: 'Sign in', signup_btn: 'Create account',
+    to_signup: 'No account? Create one', to_signin: 'Already have an account? Sign in',
+    err_invalid_email: 'That email address is not valid', err_weak: 'Password must be at least 8 characters', err_taken: 'That email is already registered',
+    err_creds: 'Wrong email or password', err_missing_name: 'Enter your name', err_generic: 'Something went wrong, try again',
     role_admin: 'Administrator', role_lawyer: 'Lawyer', role_researcher: 'Legal researcher',
     auth_h2: 'Search Egyptian law, and cite the article and the page.',
-    auth_lead: 'LegalMind AI bundles publicly published legal texts and ties every answer to its source: document, article and page.',
+    auth_lead: 'Publicly published legal texts, with every answer tied to its source: document, article and page.',
     auth_p1: 'Answers limited to sources', auth_p1b: 'Every sentence is tied to an article in the corpus.',
-    auth_p2: 'Contract and document analysis', auth_p2b: 'Text extraction, summary, and high-risk clauses with a clear reason.',
-    auth_p3: 'Case and document management', auth_p3b: 'Clients, status, dates and documents in one place.',
+    auth_p2: 'Contract and document analysis', auth_p2b: 'Text extraction, summary, and high-risk clauses.',
+    auth_p3: 'Cases and documents in one place', auth_p3b: 'Clients, status, dates and documents kept in your account.',
     ask_ph: 'Ask a legal question… e.g. What notice period applies to end an indefinite employment contract?',
     ask_btn: 'Ask', ask_thinking: 'Searching the corpus…',
-    sources: 'Cited provisions', related: 'Related provisions', mode_ai: 'Answer generated by a language model, restricted to sources',
+    sources: 'Cited provisions', mode_ai: 'Answer generated by a language model, restricted to sources',
     mode_ext: 'Answer extracted directly from the source text', mode_none: 'No matching text in the corpus',
     no_source_note: 'The assistant answers only from the bundled sources, and does not guess.', suggestions: 'Try asking:',
     answer_label: 'Answer', citation: 'Source', article: 'Article', page: 'Page', open_source: 'Open original text',
     search_ph: 'Search the statutory text…', all_categories: 'All categories', all_docs: 'All documents',
     results: 'results', no_results: 'No matches. Try fewer or broader words.',
-    filter_cat: 'Category', filter_doc: 'Document', filter_year: 'Year',
-    upload_title: 'Upload a document to analyse', upload_hint: 'PDF, DOCX or TXT — the file stays in your browser; only the text is sent for analysis.',
-    pick_demo: 'Or try a demo template:', analyze: 'Analyse document', analyzing: 'Analysing…',
-    summary: 'Summary', clauses: 'Clauses', words: 'words', chars: 'characters', reading: 'reading time',
+    filter_cat: 'Category', filter_doc: 'Document', year: 'Year',
+    upload_title: 'Upload a document to analyse', upload_hint: 'PDF, DOCX, TXT or an image — text is extracted in your browser, then analysed and saved to your account.',
+    pick_template: 'Or start from a contract template:', analyze: 'Analyse document', analyzing: 'Analysing…',
+    summary: 'Summary', clauses: 'Clauses', words: 'words', chars: 'characters',
     entities: 'Extracted data', dates: 'Dates', amounts: 'Amounts', parties: 'Parties', emails: 'Email', phones: 'Phones', ids: 'National IDs', percents: 'Percentages',
     risk_high: 'High risk', risk_medium: 'Medium risk', risk_low: 'Low risk', flags: 'Findings',
     questions_for_lawyer: 'Questions worth raising with a lawyer', add_to_case: 'Add to a case', saved: 'Saved',
     cases_title: 'Cases', new_case: 'New case', client: 'Client', status: 'Status', opened: 'Opened', due: 'Next date',
     tasks: 'Tasks', documents_attached: 'Documents', timeline: 'Timeline', no_cases: 'No cases yet. Create the first one.',
     status_open: 'Open', status_active: 'In progress', status_closed: 'Closed', case_title_ph: 'Case title',
-    analytics_title: 'Numbers computed from the demo data itself', top_topics: 'Most searched', by_status: 'Cases by status',
-    by_severity: 'Risk findings by severity', activity: 'Activity, last 7 days', processed: 'Documents analysed', avg_time: 'Average analysis time',
-    corpus_docs: 'Corpus documents', articles: 'articles', source: 'Source', browse: 'Browse',
-    users_lead: 'Three demo roles, each with a different view of the platform.',
-    permission: 'Capability', demo_label: 'Demo data', not_advice: 'A research and productivity tool, not legal advice.',
-    footer_note: 'All data shown is demo data. Legal texts are publicly published and their sources are listed.',
-    copied: 'Copied', attach: 'Attach', attached: 'Attached', severity: 'Severity', clause_n: 'Clause',
-    no_doc: 'No document analysed yet', demo_docs: 'Demo documents', template_note: 'Demo contract templates for showcase only',
-    model_label: 'Model', retrieved: 'candidate articles', pages: 'pages', year: 'Year', jurisdiction: 'Jurisdiction',
-    ask_again: 'Ask again', clear: 'Clear', total: 'Total', role: 'Role', email: 'Email',
-    perms_assistant: 'Legal assistant', perms_docs: 'Document analysis', perms_search: 'Legal search',
-    perms_cases: 'Case management', perms_risk: 'Risk detection', perms_analytics: 'Analytics', perms_users: 'User management',
-    yes: 'Yes', no: 'No', read: 'Read only', full: 'Full',
+    new_client: 'New client', no_clients: 'No clients yet.', client_name: 'Client name', phone: 'Phone', notes: 'Notes',
+    analytics_title: 'Numbers from your account', top_topics: 'Most searched', by_status: 'Cases by status',
+    by_severity: 'Findings by severity', activity: 'Activity, last 7 days', processed: 'Documents analysed', avg_time: 'Average analysis time',
+    corpus_docs: 'Corpus documents', articles: 'articles', source: 'Source',
+    users_lead: 'Roles decide what the interface shows, and every account sees only its own data.',
+    permission: 'Capability', not_advice: 'A research and productivity tool, not legal advice.',
+    footer_note: 'Legal texts come from publicly published sources, listed with every provision.',
+    severity: 'Severity', clause_n: 'Clause', no_doc: 'No document analysed yet', templates: 'Contract templates',
+    model_label: 'Model', retrieved: 'candidate articles', pages: 'pages', jurisdiction: 'Jurisdiction',
+    ask_again: 'Ask again', total: 'Total', role: 'Role', perms_assistant: 'Legal assistant',
+    perms_docs: 'Document analysis', perms_search: 'Legal search', perms_cases: 'Case management',
+    perms_risk: 'Risk detection', perms_analytics: 'Analytics', perms_users: 'User management',
+    yes: 'Yes', no: 'No', read: 'Read only', full: 'Full', members: 'Accounts', change_role: 'Change role',
+    delete: 'Delete', confirm_delete: 'Confirm delete', attach: 'Attach', save: 'Save', cancel: 'Cancel',
+    no_text_layer: 'No text layer', ocr_running: 'Running OCR on the pages…', ocr_done: 'Text extracted with OCR',
+    my_documents: 'My documents', open: 'Open', workspace_empty: 'Your workspace is empty. Start with a document or a question.',
+    passwords_note: 'Passwords are stored as PBKDF2 hashes with a per-account salt; the session lives on the server.',
   },
 };
 let LANG = localStorage.getItem('lm.lang') || 'ar';
 const t = (k) => (I[LANG] && I[LANG][k]) || I.ar[k] || k;
 const isAR = () => LANG === 'ar';
 const pick = (ar, en) => (isAR() ? ar : en);
-
-/* ------------------------------------------------------------------ store */
-const SEED = () => ({
-  user: null,
-  cases: [
-    { id: 'c1', title: 'نزاع إنهاء خدمة — شركة سمارت سيستمز', title_en: 'Termination dispute — Smart Systems', client: 'محمود عبد الرحمن', client_en: 'Mahmoud Abdelrahman', status: 'active', opened: daysAgo(9).slice(0, 10), due: daysAgo(-4).slice(0, 10), type: 'labour', docs: ['d1'], tasks: [{ id: 't1', title: 'مراجعة بند التنازل في العقد', title_en: 'Review the waiver clause', done: true }, { id: 't2', title: 'إعداد مذكرة بمدة الإخطار', title_en: 'Draft a note on the notice period', done: false }] },
-    { id: 'c2', title: 'مراجعة عقد إيجار وحدة سكنية', title_en: 'Residential lease review', client: 'أحمد سيد إبراهيم', client_en: 'Ahmed Sayed Ibrahim', status: 'open', opened: daysAgo(3).slice(0, 10), due: daysAgo(-11).slice(0, 10), type: 'property', docs: ['d2'], tasks: [{ id: 't3', title: 'فحص شرط الجزاء', title_en: 'Check the penalty clause', done: false }] },
-    { id: 'c3', title: 'اتفاقية عدم إفصاح — فيوتشر لابز', title_en: 'NDA review — Future Labs', client: 'شركة بيزنس جيت', client_en: 'Business Gate', status: 'closed', opened: daysAgo(24).slice(0, 10), due: '', type: 'commercial', docs: ['d3'], tasks: [] },
-  ],
-  docs: [
-    { id: 'd1', name: 'عقد عمل لموظف تقني', name_en: 'Employment agreement', kind: 'template', analyzed_at: daysAgo(2), counts: { high: 3, medium: 4, low: 0 }, chars: 1423, case_id: 'c1' },
-    { id: 'd2', name: 'عقد إيجار وحدة سكنية', name_en: 'Residential lease', kind: 'template', analyzed_at: daysAgo(1), counts: { high: 2, medium: 2, low: 1 }, chars: 1180, case_id: 'c2' },
-    { id: 'd3', name: 'اتفاقية عدم إفصاح', name_en: 'Non-disclosure agreement', kind: 'template', analyzed_at: daysAgo(6), counts: { high: 2, medium: 2, low: 0 }, chars: 940, case_id: 'c3' },
-  ],
-  searches: [
-    { q: 'مدة الإخطار في عقد العمل', q_en: 'notice period employment contract', at: daysAgo(0.2), n: 6 },
-    { q: 'شرط جزائي في عقد إيجار', q_en: 'penalty clause in a lease', at: daysAgo(0.6), n: 5 },
-    { q: 'حظر المنافسة بعد انتهاء العقد', q_en: 'non-compete after termination', at: daysAgo(1.2), n: 4 },
-    { q: 'إجازة سنوية', q_en: 'annual leave', at: daysAgo(2.4), n: 3 },
-    { q: 'التأمينات الاجتماعية للمعاش', q_en: 'social insurance pension', at: daysAgo(3.1), n: 2 },
-  ],
-  analyses: 7,
-});
-function loadStore() {
-  try { const s = JSON.parse(localStorage.getItem('lm.store.v1') || 'null'); if (s && s.cases) return s; } catch (e) {}
-  const s = SEED(); localStorage.setItem('lm.store.v1', JSON.stringify(s)); return s;
-}
-let STORE = loadStore();
-const save = () => localStorage.setItem('lm.store.v1', JSON.stringify(STORE));
-
-const ACCOUNTS = [
-  { id: 'admin', name: 'محمود المدير', name_en: 'Mahmoud (admin)', email: 'admin@legalmind.demo', role: 'admin' },
-  { id: 'lawyer', name: 'سلمى المحامية', name_en: 'Salma (lawyer)', email: 'salma@legalmind.demo', role: 'lawyer' },
-  { id: 'researcher', name: 'عمر الباحث', name_en: 'Omar (researcher)', email: 'omar@legalmind.demo', role: 'researcher' },
-];
 const roleLabel = (r) => t('role_' + r);
-const DEMO_PASSWORD = 'legalmind';
 
-/* ------------------------------------------------------------------ api */
+/* ------------------------------------------------------------------ state */
+let ME = null;
+let WS = { clients: [], cases: [], documents: [], searches: [], tasks: [] };
+let ANA = null;
+let META = null;
+
 async function api(path, opts = {}) {
-  const res = await fetch(path, { headers: { 'content-type': 'application/json' }, ...opts });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
-  return res.json();
+  const res = await fetch(path, {
+    credentials: 'same-origin',
+    headers: opts.body ? { 'content-type': 'application/json' } : {},
+    ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  if (res.status === 401) { ME = null; throw new Error('unauthorized'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error || 'http-' + res.status), { code: data.error });
+  return data;
+}
+async function refreshWorkspace() {
+  const data = await api('/api/workspace');
+  ME = data.user;
+  WS = { clients: data.clients, cases: data.cases, documents: data.documents, searches: data.searches, tasks: data.tasks };
+  return WS;
+}
+async function ensureMeta() {
+  if (!META) META = await api('/api/meta');
+  return META;
 }
 
 /* ------------------------------------------------------------------ icons */
@@ -153,6 +155,7 @@ const ICON = {
   documents: '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v5h5"/>',
   search: '<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',
   cases: '<path d="M4 8h16v12H4z"/><path d="M9 8V5h6v3"/>',
+  clients: '<circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M16 4.5a3 3 0 0 1 0 6"/>',
   risk: '<path d="M12 3l9 17H3z"/><path d="M12 9v5M12 17h.01"/>',
   analytics: '<path d="M4 20V9M10 20V4M16 20v-7M22 20H2"/>',
   users: '<circle cx="9" cy="8" r="3.2"/><path d="M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><path d="M17 11a3 3 0 1 0 0-6"/>',
@@ -167,6 +170,7 @@ const NAV = [
   { key: 'documents', roles: ['admin', 'lawyer', 'researcher'], group: 'workspace' },
   { key: 'search', roles: ['admin', 'lawyer', 'researcher'], group: 'workspace' },
   { key: 'cases', roles: ['admin', 'lawyer'], group: 'workspace' },
+  { key: 'clients', roles: ['admin', 'lawyer'], group: 'workspace' },
   { key: 'risk', roles: ['admin', 'lawyer', 'researcher'], group: 'workspace' },
   { key: 'analytics', roles: ['admin', 'lawyer'], group: 'data' },
   { key: 'corpus', roles: ['admin', 'lawyer', 'researcher'], group: 'data' },
@@ -175,73 +179,17 @@ const NAV = [
 let ROUTE = (location.hash || '#/assistant').replace('#/', '') || 'assistant';
 function go(route) { ROUTE = route; location.hash = '#/' + route; render(); }
 
-function renderShell(inner) {
-  const user = STORE.user;
-  const nav = NAV.filter((n) => n.roles.includes(user.role));
-  document.documentElement.dir = isAR() ? 'rtl' : 'ltr';
-  document.documentElement.lang = LANG;
-  document.title = `LegalMind AI — ${t(ROUTE)}`;
-  $('#app').className = 'app-shell';
-  $('#app').innerHTML = `
-    <aside class="sidebar" id="sidebar">
-      <div class="brand">
-        <div class="brand-mark">${icon('risk')}</div>
-        <div>
-          <div class="brand-name">LegalMind AI</div>
-          <div class="brand-sub">${t('brandSub')}</div>
-        </div>
-      </div>
-      ${['workspace', 'data'].map((g) => `
-        <div>
-          <div class="nav-label">${t('nav_' + g)}</div>
-          <nav class="nav">
-            ${nav.filter((n) => n.group === g).map((n) => `
-              <button class="nav-item ${ROUTE === n.key ? 'active' : ''}" data-nav="${n.key}">
-                ${icon(n.key)}<span>${t(n.key)}</span>
-                ${n.key === 'cases' ? `<span class="badge-count">${num(STORE.cases.length)}</span>` : ''}
-              </button>`).join('')}
-          </nav>
-        </div>`).join('')}
-      <div class="side-foot"><strong>${t('demo')}</strong><br>${t('not_advice')}</div>
-    </aside>
-    <div class="main">
-      <header class="topbar">
-        <button class="menu-btn" id="menuBtn">${icon('menu')}</button>
-        <div>
-          <h1>${t(ROUTE)}</h1>
-          <div class="sub">${subtitle(ROUTE)}</div>
-        </div>
-        <div class="topbar-spacer"></div>
-        <div class="lang-switch">
-          <button class="${isAR() ? 'on' : ''}" data-lang="ar">ع</button>
-          <button class="${isAR() ? '' : 'on'}" data-lang="en">EN</button>
-        </div>
-        <div class="user-chip">
-          <div class="avatar">${esc((isAR() ? user.name : user.name_en).slice(0, 1))}</div>
-          <div>
-            <div class="nm">${esc(isAR() ? user.name : user.name_en)}</div>
-            <div class="rl">${roleLabel(user.role)}</div>
-          </div>
-          <button class="btn ghost sm" id="signout">${t('signout')}</button>
-        </div>
-      </header>
-      <div class="content" id="view">${inner}</div>
-    </div>`;
-  $$('[data-nav]').forEach((b) => b.addEventListener('click', () => { go(b.dataset.nav); $('#sidebar')?.classList.remove('open'); }));
-  $$('[data-lang]').forEach((b) => b.addEventListener('click', () => { LANG = b.dataset.lang; localStorage.setItem('lm.lang', LANG); render(); }));
-  $('#signout').addEventListener('click', () => { STORE.user = null; save(); render(); });
-  $('#menuBtn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
-}
 function subtitle(route) {
   const map = {
     assistant: ['إجابات مقيّدة بالمصادر مع المادة والصفحة', 'Source-bound answers with article and page'],
     documents: ['استخراج النص، تلخيص، وكشف البنود عالية الخطورة', 'Text extraction, summary and risky-clause detection'],
     search: ['بحث في نصوص القوانين المضمّنة', 'Search across the bundled statutory texts'],
-    cases: ['عملاء، حالات، مواعيد، ومستندات', 'Clients, status, dates and documents'],
+    cases: ['قضايا ومواعيد ومهام', 'Cases, dates and tasks'],
+    clients: ['العملاء وبيانات التواصل', 'Clients and contact details'],
     risk: ['تقييم البنود ودرجة الخطورة وسببها', 'Clause scoring, severity and the reason'],
-    analytics: ['مؤشرات محسوبة من بيانات العرض', 'Indicators computed from the demo data'],
+    analytics: ['مؤشرات محسوبة من بيانات حسابك', 'Indicators computed from your own data'],
     corpus: ['المستندات القانونية المضمّنة ومصادرها', 'Bundled legal texts and their sources'],
-    users: ['ثلاثة أدوار تجريبية', 'Three demo roles'],
+    users: ['الأدوار والصلاحيات', 'Roles and capabilities'],
   };
   return pick(...(map[route] || ['', '']));
 }
@@ -252,11 +200,107 @@ function toast(msg) {
   setTimeout(() => el.remove(), 2600);
 }
 
-/* ------------------------------------------------------------------ auth view */
+function renderShell(inner) {
+  document.documentElement.dir = isAR() ? 'rtl' : 'ltr';
+  document.documentElement.lang = LANG;
+  document.title = `LegalMind AI — ${t(ROUTE)}`;
+  const nav = NAV.filter((n) => n.roles.includes(ME.role));
+  $('#app').className = 'app-shell';
+  $('#app').innerHTML = `
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-mark">${icon('risk')}</div>
+        <div><div class="brand-name">LegalMind AI</div><div class="brand-sub">${t('brandSub')}</div></div>
+      </div>
+      ${['workspace', 'data'].map((g) => `
+        <div>
+          <div class="nav-label">${t('nav_' + g)}</div>
+          <nav class="nav">
+            ${nav.filter((n) => n.group === g).map((n) => `
+              <button class="nav-item ${ROUTE === n.key ? 'active' : ''}" data-nav="${n.key}">
+                ${icon(n.key)}<span>${t(n.key)}</span>
+                ${n.key === 'cases' ? `<span class="badge-count">${num(WS.cases.length)}</span>` : ''}
+                ${n.key === 'documents' ? `<span class="badge-count">${num(WS.documents.length)}</span>` : ''}
+              </button>`).join('')}
+          </nav>
+        </div>`).join('')}
+      <div class="side-foot"><strong>LegalMind AI</strong><br>${t('not_advice')}<div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap"><button class="btn ghost sm" id="privacyBtn">${pick('الخصوصية والبيانات','Privacy & data')}</button><button class="btn ghost sm" id="deleteAccount">${pick('حذف حسابي','Delete my account')}</button></div></div>
+    </aside>
+    <div class="main">
+      <header class="topbar">
+        <button class="menu-btn" id="menuBtn">${icon('menu')}</button>
+        <div><h1>${t(ROUTE)}</h1><div class="sub">${subtitle(ROUTE)}</div></div>
+        <div class="topbar-spacer"></div>
+        <div class="lang-switch">
+          <button class="${isAR() ? 'on' : ''}" data-lang="ar">ع</button>
+          <button class="${isAR() ? '' : 'on'}" data-lang="en">EN</button>
+        </div>
+        <div class="user-chip">
+          <div class="avatar">${esc((ME.name || ME.email).slice(0, 1))}</div>
+          <div><div class="nm">${esc(ME.name)}</div><div class="rl">${pick('صلاحية','Access')}: ${roleLabel(ME.role)}</div></div>
+          <button class="btn ghost sm" id="signout">${t('signout')}</button>
+        </div>
+      </header>
+      <div class="content" id="view">${inner}</div>
+    </div>`;
+  $$('[data-nav]').forEach((b) => b.addEventListener('click', () => { go(b.dataset.nav); $('#sidebar')?.classList.remove('open'); }));
+  $$('[data-lang]').forEach((b) => b.addEventListener('click', () => { LANG = b.dataset.lang; localStorage.setItem('lm.lang', LANG); render(); }));
+  $('#signout').addEventListener('click', async () => {
+    await api('/api/auth/signout', { method: 'POST' }).catch(() => {});
+    ME = null; WS = { clients: [], cases: [], documents: [], searches: [], tasks: [] }; ANA = null; render();
+  });
+  $('#menuBtn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+  $('#privacyBtn').addEventListener('click', showPrivacy);
+  $('#deleteAccount').addEventListener('click', deleteAccount);
+}
+
+/* ------------------------------------------------------------------ privacy + account deletion */
+function showPrivacy() {
+  const rows = isAR() ? [
+    ['أين يُقرأ الملف', 'يُفتح الملف ويُستخرج نصه داخل متصفحك، بما في ذلك OCR للصور والملفات الممسوحة. لا يُرفع الملف الأصلي إلى أي خادم.'],
+    ['ما يُحفظ', 'النص المستخرج فقط، ويُحفظ في قاعدة بيانات Cloudflare D1 المرتبطة بحسابك حتى تستطيع فتح المستند لاحقًا.'],
+    ['ما يُرسل إلى النموذج', 'عند التحليل أو السؤال يُرسل نص المستند أو سؤالك إلى Cloudflare Workers AI لتوليد الملخص والإجابة.'],
+    ['سياسة المزوّد', 'تذكر Cloudflare أن المحتوى المرسل إلى Workers AI لا يُستخدم لتدريب النماذج، ولا تحتفظ بالمدخلات أو المخرجات بعد تنفيذ الطلب.'],
+    ['لا تتبّع', 'لا توجد أدوات تحليلات أو تتبّع خارجية في هذا الموقع.'],
+    ['الحذف', 'يمكنك حذف أي مستند، أو حذف حسابك بالكامل، فتُمحى صفوفك من قاعدة البيانات.'],
+  ] : [
+    ['Where the file is read', 'Your file is opened and its text extracted inside your browser, including OCR for images and scans. The original file is never uploaded to a server.'],
+    ['What is stored', 'Only the extracted text, in the Cloudflare D1 database tied to your account, so you can reopen the document later.'],
+    ['What goes to the model', 'For an analysis or a question, the document text or your question is sent to Cloudflare Workers AI to produce the summary or answer.'],
+    ['Provider policy', 'Cloudflare states that content sent to Workers AI is not used to train models, and that inputs and outputs are not retained after the request completes.'],
+    ['No tracking', 'There are no third-party analytics or tracking scripts on this site.'],
+    ['Deletion', 'You can delete any document, or your whole account, and your rows are removed from the database.'],
+  ];
+  const el = document.createElement('div');
+  el.className = 'modal-back';
+  el.innerHTML = `<div class="card card-pad stack" style="max-width:640px;margin:auto">
+    <div class="row"><h2 style="font-size:16px">${pick('الخصوصية والبيانات', 'Privacy & data')}</h2><span class="spacer"></span><button class="btn ghost sm" id="closePriv">x</button></div>
+    ${rows.map(([h, b]) => `<div><div class="eyebrow">${esc(h)}</div><div class="small" style="margin-top:3px">${esc(b)}</div></div>`).join('')}
+    <div class="tiny muted">Workers AI data usage: developers.cloudflare.com/workers-ai/platform/data-usage/</div>
+  </div>`;
+  document.body.appendChild(el);
+  el.addEventListener('click', (e) => { if (e.target === el || e.target.id === 'closePriv') el.remove(); });
+}
+
+async function deleteAccount() {
+  if (!confirm(pick('سيُحذف حسابك وكل عملائه وقضاياه ومستنداته نهائيًا. هل تريد المتابعة؟',
+                    'This permanently deletes your account, its clients, cases and documents. Continue?'))) return;
+  try {
+    await api('/api/me', { method: 'DELETE' });
+    ME = null; WS = { clients: [], cases: [], documents: [], searches: [], tasks: [] }; ANA = null;
+    toast(pick('تم حذف الحساب', 'Account deleted'));
+    render();
+  } catch (e) {
+    toast(pick('تعذر حذف الحساب: ', 'Could not delete the account: ') + e.message);
+  }
+}
+
+/* ------------------------------------------------------------------ auth screen */
+let AUTH_MODE = 'signin';
 function renderAuth() {
   document.documentElement.dir = isAR() ? 'rtl' : 'ltr';
   document.documentElement.lang = LANG;
-  const selected = window.__acct || 'lawyer';
+  const su = AUTH_MODE === 'signup';
   $('#app').className = 'auth-root';
   $('#app').innerHTML = `
     <div class="auth">
@@ -276,43 +320,43 @@ function renderAuth() {
         <div class="auth-card card card-pad stack">
           <div class="row"><div class="lang-switch"><button class="${isAR() ? 'on' : ''}" data-lang="ar">ع</button><button class="${isAR() ? '' : 'on'}" data-lang="en">EN</button></div></div>
           <div>
-            <div class="eyebrow">${t('demo')}</div>
-            <h2 style="font-size:20px;margin-top:6px">${t('signin_title')}</h2>
-            <p class="small muted" style="margin-top:6px">${t('signin_lead')}</p>
+            <div class="eyebrow">LegalMind AI</div>
+            <h2 style="font-size:20px;margin-top:6px">${su ? t('signup_title') : t('signin_title')}</h2>
+            <p class="small muted" style="margin-top:6px">${su ? t('signup_lead') : t('signin_lead')}</p>
           </div>
-          <div class="stack" style="gap:8px">
-            <div class="tiny muted">${t('signin_pick')}</div>
-            ${ACCOUNTS.map((a) => `
-              <label class="acct ${selected === a.id ? 'on' : ''}" data-acct="${a.id}">
-                <div class="avatar">${esc((isAR() ? a.name : a.name_en).slice(0, 1))}</div>
-                <div style="flex:1">
-                  <div class="nm">${esc(isAR() ? a.name : a.name_en)}</div>
-                  <div class="rl">${roleLabel(a.role)} · ${a.email}</div>
-                </div>
-                <input type="radio" name="acct" ${selected === a.id ? 'checked' : ''} style="accent-color:#A9743A">
-              </label>`).join('')}
+          <div class="stack" style="gap:10px">
+            ${su ? `<div class="field"><label>${t('name')}</label><input class="input" id="aName" autocomplete="name"></div>` : ''}
+            <div class="field"><label>${t('email')}</label><input class="input" id="aEmail" type="email" autocomplete="email" dir="ltr"></div>
+            <div class="field"><label>${t('password')}</label><input class="input" id="aPass" type="password" autocomplete="${su ? 'new-password' : 'current-password'}" dir="ltr"></div>
           </div>
-          <div class="field">
-            <label>${t('password')}</label>
-            <input class="input" id="pw" type="password" value="${DEMO_PASSWORD}" autocomplete="off">
-            <div class="tiny muted">${t('password_hint')} <code class="mono">${DEMO_PASSWORD}</code></div>
-          </div>
-          <button class="btn primary" id="doSignin" style="justify-content:center">${t('signin_btn')}</button>
+          <button class="btn primary" id="aGo" style="justify-content:center">${su ? t('signup_btn') : t('signin_btn')}</button>
+          <button class="btn ghost" id="aSwitch" style="justify-content:center">${su ? t('to_signin') : t('to_signup')}</button>
+          <div class="tiny muted" style="text-align:center">${t('passwords_note')}</div>
           <div class="tiny muted" style="text-align:center">${t('not_advice')}</div>
         </div>
       </section>
     </div>`;
   $$('[data-lang]').forEach((b) => b.addEventListener('click', () => { LANG = b.dataset.lang; localStorage.setItem('lm.lang', LANG); renderAuth(); }));
-  $$('[data-acct]').forEach((el) => el.addEventListener('click', () => { window.__acct = el.dataset.acct; renderAuth(); }));
-  $('#doSignin').addEventListener('click', () => {
-    const pw = $('#pw').value;
-    if (pw !== DEMO_PASSWORD) { toast(pick('كلمة المرور غير صحيحة', 'Wrong password')); return; }
-    const a = ACCOUNTS.find((x) => x.id === (window.__acct || 'lawyer'));
-    STORE.user = { id: a.id, name: a.name, name_en: a.name_en, email: a.email, role: a.role };
-    save();
-    ROUTE = NAV.find((n) => n.roles.includes(a.role))?.key || 'assistant';
-    render();
-  });
+  $('#aSwitch').addEventListener('click', () => { AUTH_MODE = su ? 'signin' : 'signup'; renderAuth(); });
+  const submit = async () => {
+    const email = $('#aEmail').value.trim();
+    const password = $('#aPass').value;
+    const name = su ? $('#aName').value.trim() : '';
+    $('#aGo').disabled = true;
+    try {
+      const data = await api(su ? '/api/auth/signup' : '/api/auth/signin', { method: 'POST', body: su ? { email, password, name } : { email, password } });
+      ME = data.user;
+      await refreshWorkspace();
+      ROUTE = NAV.find((n) => n.roles.includes(ME.role))?.key || 'assistant';
+      render();
+    } catch (e) {
+      const map = { 'invalid-email': 'err_invalid_email', 'weak-password': 'err_weak', 'email-taken': 'err_taken', 'bad-credentials': 'err_creds', 'missing-name': 'err_missing_name' };
+      toast(t(map[e.code] || 'err_generic'));
+      $('#aGo').disabled = false;
+    }
+  };
+  $('#aGo').addEventListener('click', submit);
+  $$('#aPass,#aEmail,#aName').forEach((el) => el && el.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); }));
 }
 
 /* ------------------------------------------------------------------ assistant */
@@ -322,15 +366,12 @@ const SUGGESTIONS = [
   ['هل يجوز للمالك زيادة الأجرة سنويًا؟', 'May a landlord increase the rent every year?'],
   ['ما حقوق العامل في الإجازة السنوية؟', 'What are the worker’s annual leave rights?'],
 ];
-function renderAssistant() {
+async function renderAssistant() {
   renderShell(`
     <div class="stack">
       <div class="card">
         <div class="card-head">
-          <div>
-            <div class="eyebrow">LegalMind</div>
-            <h2 style="margin-top:4px">${pick('اسأل عن نص قانوني محدد', 'Ask about a specific provision')}</h2>
-          </div>
+          <div><div class="eyebrow">LegalMind</div><h2 style="margin-top:4px">${pick('اسأل عن نص قانوني محدد', 'Ask about a specific provision')}</h2></div>
           <div class="hint">${pick('الإجابة تُبنى على المواد المسترجعة فقط', 'Answers are built only from retrieved provisions')}</div>
         </div>
         <div class="card-pad stack">
@@ -339,13 +380,10 @@ function renderAssistant() {
             <button class="btn primary" id="askBtn" style="min-height:74px">${t('ask_btn')}</button>
           </div>
           <div class="sugg">${SUGGESTIONS.map((s, i) => `<button data-sugg="${i}">${esc(pick(s[0], s[1]))}</button>`).join('')}</div>
-          <div class="mode-note">
-            <span>ⓘ</span>
-            <div>${pick(
-              'الإجابات تُولَّد من نموذج لغوي يعمل على Cloudflare، لكنه مقيّد بالمواد المسترجعة من المجموعة المضمّنة: كل جملة تحمل رقم مصدرها. عند تعذر النموذج تُعرض إجابة مستخرجة من النص مباشرة.',
-              'Answers are produced by a language model running on Cloudflare, restricted to provisions retrieved from the bundled corpus: every sentence carries its source number. If the model is unavailable, the answer is extracted straight from the source text.'
-            )}</div>
-          </div>
+          <div class="mode-note"><span>ⓘ</span><div>${pick(
+            'الإجابات تُولَّد من نموذج لغوي على Cloudflare، مقيّد بالمواد المسترجعة من المجموعة: كل جملة تحمل رقم مصدرها. عند تعذر النموذج تُعرض إجابة مستخرجة من النص مباشرة.',
+            'Answers are produced by a language model on Cloudflare, restricted to provisions retrieved from the corpus: every sentence carries its source number. If the model is unavailable, the answer is extracted straight from the source text.'
+          )}</div></div>
         </div>
       </div>
       <div id="answerArea"></div>
@@ -356,10 +394,8 @@ function renderAssistant() {
     $('#q').value = q;
     $('#answerArea').innerHTML = `<div class="card card-pad stack"><div class="skel" style="width:60%"></div><div class="skel" style="width:92%"></div><div class="skel" style="width:80%"></div><div class="tiny muted">${t('ask_thinking')}</div></div>`;
     try {
-      const res = await api('/api/ask', { method: 'POST', body: JSON.stringify({ question: q, lang: LANG }) });
-      STORE.searches.unshift({ q, q_en: q, at: new Date().toISOString(), n: res.citations ? res.citations.length : 0 });
-      STORE.searches = STORE.searches.slice(0, 40); save();
-      renderAnswer(res, q);
+      const res = await api('/api/ask', { method: 'POST', body: { question: q, lang: LANG } });
+      renderAnswer(res);
     } catch (e) {
       $('#answerArea').innerHTML = `<div class="card card-pad"><p class="muted">${pick('تعذر الوصول إلى الخدمة. جرّب مرة أخرى.', 'Could not reach the service. Try again.')}</p></div>`;
     }
@@ -369,30 +405,24 @@ function renderAssistant() {
   $('#q').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) ask(); });
 }
 function answerHtml(answer) {
-  return esc(answer)
-    .replace(/\[(\d+)\]/g, '<span class="cite">$1</span>')
+  return esc(answer).replace(/\[(\d+)\]/g, '<span class="cite">$1</span>')
     .split('\n').filter(Boolean).map((p) => `<p style="margin-bottom:10px">${p}</p>`).join('');
 }
-function renderAnswer(res, q) {
+function renderAnswer(res) {
   const badge = res.mode === 'ai' ? `<span class="chip ai">${t('mode_ai')}</span>`
-    : res.mode === 'extractive' ? `<span class="chip ext">${t('mode_ext')}</span>`
-    : `<span class="chip high">${t('mode_none')}</span>`;
+    : res.mode === 'extractive' ? `<span class="chip ext">${t('mode_ext')}</span>` : `<span class="chip high">${t('mode_none')}</span>`;
   const cites = res.citations || [];
   $('#answerArea').innerHTML = `
     <div class="stack">
       <div class="card">
-        <div class="card-head">
-          <h2>${t('answer_label')}</h2>
-          <div class="hint">${badge}</div>
-        </div>
+        <div class="card-head"><h2>${t('answer_label')}</h2><div class="hint">${badge}</div></div>
         <div class="card-pad stack">
           <div class="answer">${answerHtml(res.answer || '')}</div>
           ${res.mode === 'no-source' ? `<div class="mode-note"><span>ⓘ</span><div>${t('no_source_note')}</div></div>` : ''}
           <div class="row tiny muted">
             ${res.model ? `<span>${t('model_label')}: <span class="mono">${esc(res.model)}</span></span>` : ''}
             ${res.retrieved ? `<span>· ${num(res.retrieved)} ${t('retrieved')}</span>` : ''}
-            <span class="spacer"></span>
-            <button class="btn sm" id="askAgain">${t('ask_again')}</button>
+            <span class="spacer"></span><button class="btn sm" id="askAgain">${t('ask_again')}</button>
           </div>
         </div>
       </div>
@@ -422,9 +452,8 @@ function renderAnswer(res, q) {
 
 /* ------------------------------------------------------------------ search */
 let SEARCH_STATE = { q: '', category: 'all', doc: 'all', offset: 0, limit: 10 };
-async function renderSearch(preset) {
-  const meta = await api('/api/meta');
-  if (preset) SEARCH_STATE = { ...SEARCH_STATE, ...preset };
+async function renderSearch() {
+  const meta = await ensureMeta();
   const cats = [...new Set(meta.docs.map((d) => d.category))];
   renderShell(`
     <div class="stack">
@@ -438,8 +467,6 @@ async function renderSearch(preset) {
             <select class="select" id="fcat"><option value="all">${t('all_categories')}</option>${cats.map((c) => `<option value="${c}" ${SEARCH_STATE.category === c ? 'selected' : ''}>${esc(pick(meta.docs.find((d) => d.category === c)?.category_ar, meta.docs.find((d) => d.category === c)?.category_en))}</option>`).join('')}</select></div>
           <div class="field" style="min-width:220px"><label>${t('filter_doc')}</label>
             <select class="select" id="fdoc"><option value="all">${t('all_docs')}</option>${meta.docs.map((d) => `<option value="${d.id}" ${SEARCH_STATE.doc === d.id ? 'selected' : ''}>${esc(pick(d.title_ar, d.title_en))}</option>`).join('')}</select></div>
-          <div class="field" style="min-width:120px"><label>${t('year')}</label>
-            <select class="select" id="fyear"><option value="all">${t('all_docs')}</option>${[...new Set(meta.docs.map((d) => d.year))].sort((a, b) => b - a).map((y) => `<option>${y}</option>`).join('')}</select></div>
           <div class="spacer"></div>
           <div class="tiny muted" style="align-self:flex-end">${num(meta.totals.articles)} ${t('articles')} · ${num(meta.totals.docs)} ${t('corpus_docs')}</div>
         </div>
@@ -451,32 +478,27 @@ async function renderSearch(preset) {
     SEARCH_STATE.category = $('#fcat').value;
     SEARCH_STATE.doc = $('#fdoc').value;
     if (!SEARCH_STATE.q) { $('#sres').innerHTML = ''; return; }
-    $('#sres').innerHTML = `<div class="card card-pad stack"><div class="skel" style="width:40%"></div><div class="skel" style="width:85%"></div><div class="skel" style="width:70%"></div></div>`;
+    $('#sres').innerHTML = `<div class="card card-pad stack"><div class="skel" style="width:40%"></div><div class="skel" style="width:85%"></div></div>`;
     const params = new URLSearchParams({ q: SEARCH_STATE.q, category: SEARCH_STATE.category, doc: SEARCH_STATE.doc, limit: String(SEARCH_STATE.limit), offset: String(SEARCH_STATE.offset) });
     const res = await api('/api/search?' + params.toString());
-    STORE.searches.unshift({ q: SEARCH_STATE.q, q_en: SEARCH_STATE.q, at: new Date().toISOString(), n: res.total });
-    STORE.searches = STORE.searches.slice(0, 40); save();
+    api('/api/searches', { method: 'POST', body: { q: SEARCH_STATE.q, results: res.total } }).catch(() => {});
     if (!res.results.length) { $('#sres').innerHTML = `<div class="card"><div class="empty">${t('no_results')}</div></div>`; return; }
     $('#sres').innerHTML = `
       <div class="card">
         <div class="card-head"><h2>${num(res.total)} ${t('results')}</h2><div class="hint">${esc(SEARCH_STATE.q)}</div></div>
         <table class="tbl">
           <thead><tr><th style="width:38%">${t('citation')}</th><th>${pick('النص', 'Text')}</th><th style="width:90px">${t('page')}</th></tr></thead>
-          <tbody>
-            ${res.results.map((r) => `
-              <tr>
-                <td>
-                  <div style="font-weight:600;font-size:13px">${esc(pick(r.title_ar, r.title_en))}</div>
-                  <div class="tiny muted">${esc(pick(r.ref_ar, r.ref_en))}</div>
-                  <div class="row" style="margin-top:5px;gap:5px">
-                    <span class="chip">${t('article')} ${num(r.article)}</span>
-                    <a class="tiny" href="${esc(r.source_url)}" target="_blank" rel="noopener">↗</a>
-                  </div>
-                </td>
-                <td><div class="legal-quote" style="font-size:15px">${esc(r.text.length > 300 ? r.text.slice(0, 300) + '…' : r.text)}</div></td>
-                <td class="mono tiny">${num(r.page)}</td>
-              </tr>`).join('')}
-          </tbody>
+          <tbody>${res.results.map((r) => `
+            <tr>
+              <td>
+                <div style="font-weight:600;font-size:13px">${esc(pick(r.title_ar, r.title_en))}</div>
+                <div class="tiny muted">${esc(pick(r.ref_ar, r.ref_en))}</div>
+                <div class="row" style="margin-top:5px;gap:5px"><span class="chip">${t('article')} ${num(r.article)}</span>
+                  <a class="tiny" href="${esc(r.source_url)}" target="_blank" rel="noopener">↗</a></div>
+              </td>
+              <td><div class="legal-quote" style="font-size:15px">${esc(r.text.length > 300 ? r.text.slice(0, 300) + '…' : r.text)}</div></td>
+              <td class="mono tiny">${num(r.page)}</td>
+            </tr>`).join('')}</tbody>
         </table>
         <div class="row" style="padding:12px 16px">
           <button class="btn sm" id="prev" ${res.offset === 0 ? 'disabled' : ''}>‹</button>
@@ -494,21 +516,21 @@ async function renderSearch(preset) {
   if (SEARCH_STATE.q) run();
 }
 
-/* ------------------------------------------------------------------ extraction */
-async function extractPdf(file) {
+/* ------------------------------------------------------------------ extraction (PDF / DOCX / images / OCR) */
+async function extractPdfText(file) {
   const pdfjs = await import('/vendor/pdf.min.mjs');
   pdfjs.GlobalWorkerOptions.workerSrc = '/vendor/pdf.worker.min.mjs';
   const buf = await file.arrayBuffer();
   const doc = await pdfjs.getDocument({ data: buf }).promise;
-  const out = [];
-  for (let p = 1; p <= Math.min(doc.numPages, 40); p++) {
+  const pages = [];
+  for (let p = 1; p <= Math.min(doc.numPages, 60); p++) {
     const page = await doc.getPage(p);
     const tc = await page.getTextContent();
-    out.push(tc.items.map((i) => i.str).join(' '));
+    pages.push({ n: p, text: tc.items.map((i) => i.str).join(' ').trim(), page });
   }
-  return out.join('\n\n');
+  return { pages, doc };
 }
-async function extractDocx(file) {
+async function extractDocxText(file) {
   const buf = new Uint8Array(await file.arrayBuffer());
   const view = new DataView(buf.buffer);
   let eocd = -1;
@@ -534,8 +556,7 @@ async function extractDocx(file) {
       let data = buf.subarray(start, start + csize);
       if (method === 8) {
         const ds = new DecompressionStream('deflate-raw');
-        const stream = new Blob([data]).stream().pipeThrough(ds);
-        data = new Uint8Array(await new Response(stream).arrayBuffer());
+        data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(ds)).arrayBuffer());
       }
       const xml = new TextDecoder().decode(data);
       return xml.replace(/<w:p[ >]/g, '\n<w:p ').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\n{3,}/g, '\n\n').trim();
@@ -544,11 +565,69 @@ async function extractDocx(file) {
   }
   throw new Error('no document.xml');
 }
-async function extractText(file) {
+
+/* tesseract.js, served from this origin so no third-party request is made at OCR time */
+let OCR_WORKER = null;
+async function ocrWorker() {
+  if (OCR_WORKER) return OCR_WORKER;
+  const mod = await import('/vendor/tesseract/tesseract.esm.min.js');
+  // the vendored bundle is a CommonJS build wrapped by the bundler: the API sits on `default`
+  const T = typeof mod.createWorker === 'function' ? mod : (mod.default || {});
+  if (typeof T.createWorker !== 'function') throw new Error('tesseract worker unavailable');
+  OCR_WORKER = await T.createWorker(['ara', 'eng'], 1, {
+    workerPath: '/vendor/tesseract/worker.min.js',
+    corePath: '/vendor/tesseract/core',
+    langPath: '/vendor/tesseract/lang',
+    logger: () => {},
+  });
+  return OCR_WORKER;
+}
+async function ocrCanvas(canvas, onProgress) {
+  const worker = await ocrWorker();
+  const { data } = await worker.recognize(canvas);
+  if (onProgress) onProgress();
+  return (data && data.text ? data.text : '').replace(/[ \t]+/g, ' ').trim();
+}
+async function renderPdfPageToCanvas(page, scale = 2) {
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.min(2200, Math.floor(viewport.width));
+  canvas.height = Math.floor(viewport.height * (canvas.width / viewport.width));
+  const ctx = canvas.getContext('2d');
+  await page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: canvas.width / viewport.width }) }).promise;
+  return canvas;
+}
+
+async function extractDocument(file, onStatus) {
   const name = (file.name || '').toLowerCase();
-  if (name.endsWith('.pdf')) return extractPdf(file);
-  if (name.endsWith('.docx')) return extractDocx(file);
-  return file.text();
+  if (name.endsWith('.pdf')) {
+    const { pages, doc } = await extractPdfText(file);
+    const text = pages.map((p) => p.text).join('\n\n');
+    if (text.replace(/\s/g, '').length > 60) return { text, ocr: false, pages: pages.length };
+    // no text layer: OCR every page (bounded)
+    const limit = Math.min(pages.length, 12);
+    const out = [];
+    for (let i = 0; i < limit; i++) {
+      if (onStatus) onStatus(i + 1, limit);
+      const canvas = await renderPdfPageToCanvas(pages[i].page, 2);
+      out.push(await ocrCanvas(canvas));
+    }
+    return { text: out.join('\n\n'), ocr: true, pages: pages.length };
+  }
+  if (name.endsWith('.docx')) return { text: await extractDocxText(file), ocr: false };
+  if (/\.(png|jpe?g|webp|bmp|tiff?)$/.test(name)) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url; });
+      const canvas = document.createElement('canvas');
+      const scale = Math.min(2, 2400 / Math.max(img.width, img.height));
+      canvas.width = img.width * scale; canvas.height = img.height * scale;
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      if (onStatus) onStatus(1, 1);
+      return { text: await ocrCanvas(canvas), ocr: true, pages: 1 };
+    } finally { URL.revokeObjectURL(url); }
+  }
+  return { text: await file.text(), ocr: false };
 }
 
 /* ------------------------------------------------------------------ analysis render */
@@ -559,63 +638,49 @@ function riskCardHtml(f) {
         <span class="chip ${f.severity}">${t('risk_' + f.severity)}</span>
         <h4>${esc(f.title)}</h4>
         <span class="spacer"></span>
-        ${f.clause ? `<span class="tiny muted">${t('clause_n')} ${num(f.clause.i)}${f.clause.title ? ' — ' + esc(f.clause.title) : ''}</span>` : ''}
+        ${f.clause_index ? `<span class="tiny muted">${t('clause_n')} ${num(f.clause_index)}</span>` : ''}
       </div>
       <div class="why">${esc(f.reason)}</div>
-      ${f.clause ? `<div class="legal-quote" style="margin-top:8px;font-size:14.5px;border-inline-start:2px solid var(--line-2);padding-inline-start:10px">${esc(f.clause.text.slice(0, 260))}${f.clause.text.length > 260 ? '…' : ''}</div>` : ''}
-      <div class="tiny muted" style="margin-top:9px">${t('questions_for_lawyer')}</div>
-      <ul>${(f.questions || []).map((q) => `<li>${esc(q)}</li>`).join('')}</ul>
+      ${f.clause_text ? `<div class="legal-quote" style="margin-top:8px;font-size:14.5px;border-inline-start:2px solid var(--line-2);padding-inline-start:10px">${esc(f.clause_text.slice(0, 260))}${f.clause_text.length > 260 ? '…' : ''}</div>` : ''}
+      ${f.questions && f.questions.length ? `<div class="tiny muted" style="margin-top:9px">${t('questions_for_lawyer')}</div><ul>${f.questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
     </div>`;
 }
-function analysisHtml(res, name) {
-  const c = res.counts || { high: 0, medium: 0, low: 0 };
+function analysisHtml(analysis, findings, name) {
+  const c = { high: analysis.high || 0, medium: analysis.medium || 0, low: analysis.low || 0 };
   const total = c.high + c.medium + c.low || 1;
-  const ents = res.entities || {};
-  const entRow = (label, arr) => (arr && arr.length ? `<div class="row" style="gap:6px;margin-bottom:6px"><span class="tiny muted" style="min-width:74px">${label}</span><div class="tag-list">${arr.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</div></div>` : '');
+  const ents = typeof analysis.entities === 'string' ? JSON.parse(analysis.entities || '{}') : (analysis.entities || {});
+  const stats = typeof analysis.stats === 'string' ? JSON.parse(analysis.stats || '{}') : (analysis.stats || {});
+  const row = (label, arr) => (arr && arr.length ? `<div class="row" style="gap:6px;margin-bottom:6px"><span class="tiny muted" style="min-width:74px">${label}</span><div class="tag-list">${arr.map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</div></div>` : '');
   return `
     <div class="stack">
       <div class="grid g4">
-        <div class="card kpi"><div class="v">${num(res.clauses)}</div><div class="l">${t('clauses')}</div></div>
-        <div class="card kpi"><div class="v">${num(res.stats.words)}</div><div class="l">${t('words')}</div></div>
-        <div class="card kpi"><div class="v">${num(c.high)}</div><div class="l">${t('risk_high')}</div></div>
-        <div class="card kpi"><div class="v">${num(c.medium + c.low)}</div><div class="l">${pick('متوسطة ومنخفضة', 'Medium & low')}</div></div>
+        <div class="card kpi"><div class="v">${num(analysis.clauses)}</div><div class="l">${t('clauses')}</div></div>
+        <div class="card kpi"><div class="v">${num(stats.words || 0)}</div><div class="l">${t('words')}</div></div>
+        <div class="card kpi"><div class="v" style="color:var(--danger)">${num(c.high)}</div><div class="l">${t('risk_high')}</div></div>
+        <div class="card kpi"><div class="v" style="color:var(--warn)">${num(c.medium + c.low)}</div><div class="l">${pick('متوسطة ومنخفضة', 'Medium & low')}</div></div>
       </div>
       <div class="card">
-        <div class="card-head">
-          <h2>${t('summary')}</h2>
-          <div class="hint">${res.summary_mode === 'ai' ? `<span class="chip ai">${pick('ملخص بنموذج لغوي', 'Model summary')}</span>` : `<span class="chip ext">${t('mode_ext')}</span>`}</div>
-        </div>
+        <div class="card-head"><h2>${t('summary')}</h2>
+          <div class="hint">${analysis.summary_mode === 'ai' ? `<span class="chip ai">${pick('ملخص بنموذج لغوي', 'Model summary')}</span>` : `<span class="chip ext">${t('mode_ext')}</span>`}</div></div>
         <div class="card-pad">
-          <p class="answer">${esc(res.summary || '')}</p>
-          <div class="row tiny muted" style="margin-top:12px">
-            <span>${esc(name || '')}</span><span>·</span>
-            <span>${num(res.stats.chars)} ${t('chars')}</span><span>·</span>
-            <span>${num(res.stats.pages)} ${t('pages')}</span><span>·</span>
-            <span>${pick('زمن التحليل', 'analysis time')} ${num(res.stats.ms)} ms</span>
-          </div>
+          <p class="answer">${esc(analysis.summary || '')}</p>
+          <div class="row tiny muted" style="margin-top:12px"><span>${esc(name || '')}</span><span>·</span>
+            <span>${num(stats.chars || 0)} ${t('chars')}</span><span>·</span>
+            <span>${pick('زمن التحليل', 'analysis time')} ${num(stats.ms || 0)} ms</span></div>
         </div>
       </div>
       <div class="card">
         <div class="card-head"><h2>${t('flags')}</h2><div class="hint">${num(c.high + c.medium + c.low)} ${pick('ملاحظة', 'findings')}</div></div>
         <div class="card-pad stack" style="gap:10px">
-          <div class="bar">
-            <span style="width:${(c.high / total) * 100}%;background:var(--danger)"></span>
-            <span style="width:${(c.medium / total) * 100}%;background:var(--warn)"></span>
-            <span style="width:${(c.low / total) * 100}%;background:var(--ok)"></span>
-          </div>
-          ${(res.flags || []).map(riskCardHtml).join('') || `<div class="empty">${pick('لا ملاحظات مطابقة.', 'No findings.')}</div>`}
+          <div class="bar"><span style="width:${(c.high / total) * 100}%;background:var(--danger)"></span><span style="width:${(c.medium / total) * 100}%;background:var(--warn)"></span><span style="width:${(c.low / total) * 100}%;background:var(--ok)"></span></div>
+          ${(findings || []).map(riskCardHtml).join('') || `<div class="empty">${pick('لا ملاحظات مطابقة.', 'No findings.')}</div>`}
         </div>
       </div>
       <div class="card">
         <div class="card-head"><h2>${t('entities')}</h2></div>
         <div class="card-pad">
-          ${entRow(t('parties'), ents.parties)}
-          ${entRow(t('dates'), ents.dates)}
-          ${entRow(t('amounts'), ents.amounts)}
-          ${entRow(t('percents'), ents.percents)}
-          ${entRow(t('ids'), ents.national_ids)}
-          ${entRow(t('emails'), ents.emails)}
-          ${entRow(t('phones'), ents.phones)}
+          ${row(t('parties'), ents.parties)}${row(t('dates'), ents.dates)}${row(t('amounts'), ents.amounts)}
+          ${row(t('percents'), ents.percents)}${row(t('ids'), ents.national_ids)}${row(t('emails'), ents.emails)}${row(t('phones'), ents.phones)}
           ${!(ents.parties || []).length && !(ents.dates || []).length && !(ents.amounts || []).length ? `<div class="tiny muted">${pick('لم يتم العثور على بيانات قابلة للاستخراج.', 'No extractable data found.')}</div>` : ''}
         </div>
       </div>
@@ -623,8 +688,10 @@ function analysisHtml(res, name) {
 }
 
 /* ------------------------------------------------------------------ documents view */
+let LAST_DOC_RESULT = '';
+function setDocResult(html) { LAST_DOC_RESULT = html; const el = document.getElementById('docResult'); if (el) el.innerHTML = html; }
 async function renderDocuments() {
-  const meta = await api('/api/meta');
+  const meta = await ensureMeta();
   renderShell(`
     <div class="stack">
       <div class="card">
@@ -633,74 +700,77 @@ async function renderDocuments() {
           <div class="drop" id="drop">
             <div class="ico">⤒</div>
             <p style="margin-top:6px">${pick('اسحب الملف هنا أو اضغط للاختيار', 'Drop a file here or click to choose')}</p>
-            <p class="tiny muted">PDF · DOCX · TXT</p>
-            <input type="file" id="file" accept=".pdf,.docx,.txt,.md" class="sr-file" aria-label="choose file">
+            <p class="tiny muted">PDF · DOCX · TXT · PNG · JPG</p>
+            <input type="file" id="file" accept=".pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp" class="sr-file" aria-label="choose file">
           </div>
-          <div class="row">
-            <span class="tiny muted">${t('pick_demo')}</span>
-            ${meta.templates.map((tp) => `<button class="btn sm" data-tpl="${tp.id}">${esc(pick(tp.title_ar, tp.title_en))}</button>`).join('')}
-          </div>
-          <div class="tiny muted">${pick(meta.templates_note_ar, meta.templates_note_en)}</div>
+          <div class="row"><span class="tiny muted">${t('pick_template')}</span>
+            ${meta.templates.map((tp) => `<button class="btn sm" data-tpl="${tp.id}">${esc(pick(tp.title_ar, tp.title_en))}</button>`).join('')}</div>
+          <div id="statusLine" class="tiny muted"></div>
         </div>
       </div>
       <div id="docResult"></div>
       <div class="card">
-        <div class="card-head"><h2>${t('demo_docs')}</h2><div class="hint">${num(STORE.docs.length)} ${pick('مستند', 'documents')}</div></div>
+        <div class="card-head"><h2>${t('my_documents')}</h2><div class="hint">${num(WS.documents.length)} ${pick('مستند', 'documents')}</div></div>
         <table class="tbl">
-          <thead><tr><th>${pick('المستند', 'Document')}</th><th>${t('flags')}</th><th>${t('opened')}</th><th>${t('cases')}</th></tr></thead>
-          <tbody>
-            ${STORE.docs.map((d) => {
-              const c = d.counts || { high: 0, medium: 0, low: 0 };
-              const cs = STORE.cases.find((x) => x.id === d.case_id);
-              return `<tr><td>${esc(pick(d.name, d.name_en || d.name))}</td>
-                <td><span class="chip high">${num(c.high)}</span> <span class="chip medium">${num(c.medium)}</span> <span class="chip low">${num(c.low)}</span></td>
-                <td class="tiny muted">${esc(String(d.analyzed_at).slice(0, 10))}</td>
-                <td class="tiny">${cs ? esc(pick(cs.title, cs.title_en)) : '—'}</td></tr>`;
-            }).join('') || `<tr><td colspan="4" class="empty">${t('no_doc')}</td></tr>`}
-          </tbody>
+          <thead><tr><th>${pick('المستند', 'Document')}</th><th>${t('flags')}</th><th>${t('opened')}</th><th>${t('cases')}</th><th></th></tr></thead>
+          <tbody>${WS.documents.map((d) => {
+            const a = d.analysis || {};
+            const cs = WS.cases.find((x) => x.id === d.case_id);
+            return `<tr>
+              <td>${esc(d.name)}</td>
+              <td><span class="chip high">${num(a.high || 0)}</span> <span class="chip medium">${num(a.medium || 0)}</span> <span class="chip low">${num(a.low || 0)}</span></td>
+              <td class="tiny muted">${esc(dstr(d.created_at))}</td>
+              <td class="tiny">${cs ? esc(cs.title) : '—'}</td>
+              <td><button class="btn ghost sm" data-doc="${d.id}">${t('open')}</button> <button class="btn ghost sm" data-del-doc="${d.id}">${pick('حذف','Delete')}</button></td>
+            </tr>`;
+          }).join('') || `<tr><td colspan="5" class="empty">${t('no_doc')}</td></tr>`}</tbody>
         </table>
       </div>
     </div>`);
-  const analyze = async (text, name) => {
-    $('#docResult').innerHTML = `<div class="card card-pad stack"><div class="skel" style="width:45%"></div><div class="skel" style="width:88%"></div><div class="skel" style="width:76%"></div><div class="tiny muted">${t('analyzing')}</div></div>`;
+  if (LAST_DOC_RESULT) { const el = document.getElementById('docResult'); if (el) el.innerHTML = LAST_DOC_RESULT; }
+  const analyze = async (text, name, mime, ocr) => {
+    setDocResult(`<div class="card card-pad stack"><div class="skel" style="width:45%"></div><div class="skel" style="width:88%"></div><div class="tiny muted">${t('analyzing')}</div></div>`);
     try {
-      const res = await api('/api/analyze', { method: 'POST', body: JSON.stringify({ text, lang: LANG }) });
-      const id = 'd' + Date.now();
-      STORE.docs.unshift({ id, name, name_en: name, kind: 'upload', analyzed_at: new Date().toISOString(), counts: res.counts, chars: res.stats.chars, case_id: null });
-      STORE.analyses = (STORE.analyses || 0) + 1; save();
-      $('#docResult').innerHTML = `<div class="card card-pad row" style="justify-content:space-between">
-          <div><div class="eyebrow">${t('saved')}</div><div style="font-weight:600">${esc(name)}</div></div>
-          <div class="row"><select class="select" id="attachCase" style="width:auto"><option value="">${t('add_to_case')}</option>${STORE.cases.map((c) => `<option value="${c.id}">${esc(pick(c.title, c.title_en))}</option>`).join('')}</select></div>
-        </div>${analysisHtml(res, name)}`;
-      $('#attachCase').addEventListener('change', (e) => {
-        const cid = e.target.value; if (!cid) return;
-        const doc = STORE.docs.find((d) => d.id === id);
-        doc.case_id = cid;
-        const cs = STORE.cases.find((c) => c.id === cid);
-        if (cs && !cs.docs.includes(id)) cs.docs.push(id);
-        save(); toast(t('saved'));
+      const res = await api('/api/documents', { method: 'POST', body: { name, mime, text, lang: LANG } });
+      await refreshWorkspace();
+      setDocResult(`
+        <div class="card card-pad row" style="justify-content:space-between">
+          <div><div class="eyebrow">${t('saved')}${ocr ? ' · OCR' : ''}</div><div style="font-weight:600">${esc(name)}</div></div>
+          <div class="row"><select class="select" id="attachCase" style="width:auto"><option value="">${t('add_to_case')}</option>${WS.cases.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('')}</select></div>
+        </div>
+        ${analysisHtml(res.analysis, res.analysis.flags || [], name)}`);
+      $('#attachCase').addEventListener('change', async (e) => {
+        if (!e.target.value) return;
+        await api('/api/documents/' + res.document.id, { method: 'PATCH', body: { case_id: e.target.value } }).catch(async () => {
+          // no PATCH route for documents: re-analyse under the case instead
+          await api('/api/documents', { method: 'POST', body: { name, mime, text, case_id: e.target.value, lang: LANG } });
+        });
+        await refreshWorkspace(); toast(t('saved'));
       });
+      renderDocuments();
     } catch (e) {
-      $('#docResult').innerHTML = `<div class="card card-pad"><p class="muted">${pick('تعذر تحليل المستند.', 'Could not analyse the document.')}</p></div>`;
+      setDocResult(`<div class="card card-pad"><p class="muted">${pick('تعذر تحليل المستند.', 'Could not analyse the document.')}</p></div>`);
     }
   };
   const handleFile = async (file) => {
     if (!file) return;
+    const st = $('#statusLine');
     try {
-      const text = await extractText(file);
-      if (!text || text.trim().length < 60) {
-        $('#docResult').innerHTML = `<div class="card card-pad stack">
-          <div class="row"><span class="chip medium">${pick('لا يوجد طبقة نص', 'No text layer')}</span><h3 style="font-size:15px">${esc(file.name)}</h3></div>
-          <p class="small muted">${pick(
-            'هذا الملف لا يحتوي على نص قابل للاستخراج، وهو ما يحدث عادة مع المستندات الممسوحة ضوئيًا. هذه النسخة من العرض لا تتضمن OCR، لذلك لن يُحلَّل الملف بدلًا من أن نعرض تحليلًا مبنيًا على لا شيء.',
-            'This file carries no extractable text, which is normal for scanned documents. This demo build does not include OCR, so the file is not analysed rather than showing an analysis built on nothing.'
-          )}</p>
-          <p class="tiny muted">${pick('الحل المتاح حاليًا: ملف PDF بنص أصلي، أو DOCX، أو TXT.', 'What works today: a PDF with a real text layer, DOCX, or TXT.')}</p>
-        </div>`;
+      st.textContent = pick('جارٍ استخراج النص…', 'Extracting text…');
+      const res = await extractDocument(file, (i, n) => { st.textContent = `${t('ocr_running')} ${i}/${n}`; });
+      if (!res.text || res.text.trim().length < 60) {
+        setDocResult(`<div class="card card-pad stack">
+          <div class="row"><span class="chip medium">${t('no_text_layer')}</span><h3 style="font-size:15px">${esc(file.name)}</h3></div>
+          <p class="small muted">${pick('لم يُستخرج نص كافٍ من الملف حتى بعد OCR. جرّب ملفًا أوضح أو صورة أعلى دقة.', 'Not enough text could be extracted even after OCR. Try a clearer file or a higher-resolution image.')}</p></div>`);
+        st.textContent = '';
         return;
       }
-      analyze(text, file.name);
-    } catch (e) { toast(pick('تعذر قراءة الملف: ', 'Could not read the file: ') + e.message); }
+      st.textContent = res.ocr ? t('ocr_done') : '';
+      analyze(res.text, file.name, file.type || '', res.ocr);
+    } catch (e) {
+      st.textContent = '';
+      toast(pick('تعذر قراءة الملف: ', 'Could not read the file: ') + e.message);
+    }
   };
   $('#drop').addEventListener('click', () => $('#file').click());
   $('#file').addEventListener('change', (e) => handleFile(e.target.files[0]));
@@ -709,24 +779,182 @@ async function renderDocuments() {
   $('#drop').addEventListener('drop', (e) => handleFile(e.dataTransfer.files[0]));
   $$('[data-tpl]').forEach((b) => b.addEventListener('click', async () => {
     const tp = await api('/api/template?id=' + b.dataset.tpl);
-    analyze(tp.text, pick(tp.title_ar, tp.title_en));
+    analyze(tp.text, pick(tp.title_ar, tp.title_en), 'text/plain', false);
+  }));
+  $$('[data-del-doc]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(pick('حذف المستند وتحليله نهائيًا؟', 'Delete this document and its analysis permanently?'))) return;
+    await api('/api/documents/' + b.dataset.delDoc, { method: 'DELETE' }).catch(() => {});
+    LAST_DOC_RESULT = '';
+    await refreshWorkspace();
+    toast(pick('تم حذف المستند', 'Document deleted'));
+    renderDocuments();
+  }));
+  $$('[data-doc]').forEach((b) => b.addEventListener('click', async () => {
+    const res = await api('/api/documents/' + b.dataset.doc);
+    const findings = (res.findings || []).map((f) => ({ ...f, questions: JSON.parse(f.questions || '[]') }));
+    $('#docResult').innerHTML = analysisHtml(res.analysis || {}, findings, res.document.name);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }));
 }
 
-/* ------------------------------------------------------------------ risk view */
+/* ------------------------------------------------------------------ cases */
+let OPEN_CASE = null;
+async function renderCases() {
+  if (OPEN_CASE) return renderCaseDetail(OPEN_CASE);
+  const clientName = (id) => (WS.clients.find((c) => c.id === id) || {}).name || '—';
+  renderShell(`
+    <div class="stack">
+      <div class="card">
+        <div class="card-head"><h2>${t('cases_title')}</h2><div class="hint">${num(WS.cases.length)} ${pick('قضية', 'cases')}</div>
+          <button class="btn primary sm" id="newCase" style="margin-inline-start:12px">+ ${t('new_case')}</button></div>
+        <table class="tbl">
+          <thead><tr><th>${pick('القضية', 'Case')}</th><th>${t('client')}</th><th>${t('status')}</th><th>${t('due')}</th><th>${t('documents_attached')}</th></tr></thead>
+          <tbody>${WS.cases.map((c) => `
+            <tr class="case-row" data-case="${c.id}">
+              <td style="font-weight:600">${esc(c.title)}</td>
+              <td>${esc(clientName(c.client_id))}</td>
+              <td><span class="status ${c.status}">${t('status_' + c.status)}</span></td>
+              <td class="tiny mono">${esc(c.due_at || '—')}</td>
+              <td class="tiny">${num(WS.documents.filter((d) => d.case_id === c.id).length)}</td>
+            </tr>`).join('') || `<tr><td colspan="5" class="empty">${t('no_cases')}</td></tr>`}</tbody>
+        </table>
+      </div>
+      <div id="newCaseForm"></div>
+    </div>`);
+  $('#newCase').addEventListener('click', () => {
+    $('#newCaseForm').innerHTML = `
+      <div class="card card-pad stack">
+        <h2 style="font-size:15px">${t('new_case')}</h2>
+        <div class="grid g2">
+          <div class="field"><label>${pick('العنوان', 'Title')}</label><input class="input" id="cTitle" placeholder="${t('case_title_ph')}"></div>
+          <div class="field"><label>${t('client')}</label><select class="select" id="cClient"><option value="">—</option>${WS.clients.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+          <div class="field"><label>${t('status')}</label><select class="select" id="cStatus"><option value="open">${t('status_open')}</option><option value="active">${t('status_active')}</option><option value="closed">${t('status_closed')}</option></select></div>
+          <div class="field"><label>${t('due')}</label><input class="input" id="cDue" type="date"></div>
+        </div>
+        <div class="row"><button class="btn primary" id="saveCase">${t('save')}</button></div>
+      </div>`;
+    $('#saveCase').addEventListener('click', async () => {
+      const title = $('#cTitle').value.trim();
+      if (!title) { toast(t('case_title_ph')); return; }
+      await api('/api/cases', { method: 'POST', body: { title, client_id: $('#cClient').value || null, status: $('#cStatus').value, due_at: $('#cDue').value || null } });
+      await refreshWorkspace(); toast(t('saved')); renderCases();
+    });
+  });
+  $$('[data-case]').forEach((r) => r.addEventListener('click', () => { OPEN_CASE = r.dataset.case; renderCases(); }));
+}
+async function renderCaseDetail(id) {
+  const c = WS.cases.find((x) => x.id === id);
+  if (!c) { OPEN_CASE = null; return renderCases(); }
+  const docs = WS.documents.filter((d) => d.case_id === c.id);
+  const tasks = c.tasks || [];
+  renderShell(`
+    <div class="stack">
+      <div class="card">
+        <div class="card-head">
+          <button class="btn ghost sm" id="back">‹ ${t('cases_title')}</button>
+          <div><h2>${esc(c.title)}</h2><div class="tiny muted">${esc((WS.clients.find((x) => x.id === c.client_id) || {}).name || '')}</div></div>
+          <div class="spacer"></div>
+          <select class="select" id="cStatus" style="width:auto">${['open', 'active', 'closed'].map((s) => `<option value="${s}" ${c.status === s ? 'selected' : ''}>${t('status_' + s)}</option>`).join('')}</select>
+          <button class="btn ghost sm" id="delCase">${t('delete')}</button>
+        </div>
+        <div class="card-pad grid g4">
+          <div><div class="tiny muted">${t('opened')}</div><div class="mono">${esc(dstr(c.opened_at))}</div></div>
+          <div><div class="tiny muted">${t('due')}</div><div class="mono">${esc(c.due_at || '—')}</div></div>
+          <div><div class="tiny muted">${t('documents_attached')}</div><div class="mono">${num(docs.length)}</div></div>
+          <div><div class="tiny muted">${t('tasks')}</div><div class="mono">${num(tasks.filter((x) => !x.done).length)} / ${num(tasks.length)}</div></div>
+        </div>
+      </div>
+      <div class="grid g2">
+        <div class="card">
+          <div class="card-head"><h2>${t('tasks')}</h2></div>
+          <div class="card-pad stack" style="gap:8px">
+            ${tasks.map((task) => `<label class="row" style="gap:9px"><input type="checkbox" data-task="${task.id}" ${task.done ? 'checked' : ''} style="accent-color:#2E6B4F"><span style="${task.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">${esc(task.title)}</span></label>`).join('') || `<div class="tiny muted">—</div>`}
+            <div class="row"><input class="input" id="newTask" placeholder="${pick('مهمة جديدة', 'New task')}" style="flex:1"><button class="btn sm" id="addTask">+</button></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>${t('documents_attached')}</h2></div>
+          <div class="card-pad stack" style="gap:8px">
+            ${docs.map((d) => `<div class="row" style="justify-content:space-between"><span>${esc(d.name)}</span><span class="chip high">${num((d.analysis || {}).high || 0)}</span></div>`).join('') || `<div class="tiny muted">—</div>`}
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>${t('timeline')}</h2></div>
+        <div class="card-pad timeline">
+          <div class="tl-item"><div class="tl-dot"></div><div><div style="font-size:13.5px">${pick('فتح القضية', 'Case opened')}</div><div class="tiny muted">${esc(dstr(c.opened_at))}</div></div></div>
+          ${docs.map((d) => `<div class="tl-item"><div class="tl-dot"></div><div><div style="font-size:13.5px">${pick('تحليل مستند', 'Document analysed')}: ${esc(d.name)}</div><div class="tiny muted">${esc(dstr(d.created_at))}</div></div></div>`).join('')}
+          ${c.due_at ? `<div class="tl-item"><div class="tl-dot" style="background:var(--warn)"></div><div><div style="font-size:13.5px">${pick('موعد قادم', 'Upcoming date')}</div><div class="tiny muted mono">${esc(c.due_at)}</div></div></div>` : ''}
+        </div>
+      </div>
+    </div>`);
+  $('#back').addEventListener('click', () => { OPEN_CASE = null; renderCases(); });
+  $('#cStatus').addEventListener('change', async (e) => { await api('/api/cases/' + id, { method: 'PATCH', body: { status: e.target.value } }); await refreshWorkspace(); renderCaseDetail(id); });
+  $('#delCase').addEventListener('click', async () => { if (!confirm(t('confirm_delete'))) return; await api('/api/cases/' + id, { method: 'DELETE' }); await refreshWorkspace(); OPEN_CASE = null; renderCases(); });
+  $$('[data-task]').forEach((cb) => cb.addEventListener('change', async () => { await api('/api/tasks/' + cb.dataset.task, { method: 'PATCH', body: { done: cb.checked } }); await refreshWorkspace(); renderCaseDetail(id); }));
+  $('#addTask').addEventListener('click', async () => {
+    const v = $('#newTask').value.trim(); if (!v) return;
+    await api(`/api/cases/${id}/tasks`, { method: 'POST', body: { title: v } }); await refreshWorkspace(); renderCaseDetail(id);
+  });
+}
+
+/* ------------------------------------------------------------------ clients */
+async function renderClients() {
+  renderShell(`
+    <div class="stack">
+      <div class="card">
+        <div class="card-head"><h2>${t('clients')}</h2><div class="hint">${num(WS.clients.length)}</div>
+          <button class="btn primary sm" id="newClient" style="margin-inline-start:12px">+ ${t('new_client')}</button></div>
+        <table class="tbl">
+          <thead><tr><th>${t('client_name')}</th><th>${t('email')}</th><th>${t('phone')}</th><th>${t('cases')}</th><th></th></tr></thead>
+          <tbody>${WS.clients.map((c) => `<tr>
+            <td style="font-weight:600">${esc(c.name)}</td>
+            <td class="tiny" dir="ltr">${esc(c.email || '—')}</td>
+            <td class="tiny mono" dir="ltr">${esc(c.phone || '—')}</td>
+            <td class="tiny">${num(WS.cases.filter((x) => x.client_id === c.id).length)}</td>
+            <td><button class="btn ghost sm" data-delclient="${c.id}">${t('delete')}</button></td>
+          </tr>`).join('') || `<tr><td colspan="5" class="empty">${t('no_clients')}</td></tr>`}</tbody>
+        </table>
+      </div>
+      <div id="clientForm"></div>
+    </div>`);
+  $('#newClient').addEventListener('click', () => {
+    $('#clientForm').innerHTML = `<div class="card card-pad stack">
+      <h2 style="font-size:15px">${t('new_client')}</h2>
+      <div class="grid g2">
+        <div class="field"><label>${t('client_name')}</label><input class="input" id="clName"></div>
+        <div class="field"><label>${t('email')}</label><input class="input" id="clEmail" type="email" dir="ltr"></div>
+        <div class="field"><label>${t('phone')}</label><input class="input" id="clPhone" dir="ltr"></div>
+        <div class="field"><label>${t('notes')}</label><input class="input" id="clNotes"></div>
+      </div>
+      <div class="row"><button class="btn primary" id="saveClient">${t('save')}</button></div>
+    </div>`;
+    $('#saveClient').addEventListener('click', async () => {
+      const name = $('#clName').value.trim();
+      if (!name) { toast(t('client_name')); return; }
+      await api('/api/clients', { method: 'POST', body: { name, email: $('#clEmail').value.trim(), phone: $('#clPhone').value.trim(), notes: $('#clNotes').value.trim() } });
+      await refreshWorkspace(); toast(t('saved')); renderClients();
+    });
+  });
+  $$('[data-delclient]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(t('confirm_delete'))) return;
+    await api('/api/clients/' + b.dataset.delclient, { method: 'DELETE' }); await refreshWorkspace(); renderClients();
+  }));
+}
+
+/* ------------------------------------------------------------------ risk */
 async function renderRisk() {
-  const meta = await api('/api/meta');
+  const meta = await ensureMeta();
   renderShell(`
     <div class="stack">
       <div class="card">
         <div class="card-head"><h2>${pick('اختر نموذجًا أو الصق نص عقد', 'Pick a template or paste contract text')}</h2>
           <div class="hint">${pick('القواعد تعمل على النص نفسه، والسبب مذكور مع كل ملاحظة', 'Rules run on the text itself; every finding carries its reason')}</div></div>
         <div class="card-pad stack">
-          <div class="row">
-            ${meta.templates.map((tp) => `<button class="btn sm" data-rtpl="${tp.id}">${esc(pick(tp.title_ar, tp.title_en))}</button>`).join('')}
-          </div>
+          <div class="row">${meta.templates.map((tp) => `<button class="btn sm" data-rtpl="${tp.id}">${esc(pick(tp.title_ar, tp.title_en))}</button>`).join('')}</div>
           <textarea class="textarea" id="riskText" placeholder="${pick('الصق نص العقد هنا…', 'Paste the contract text here…')}" style="min-height:130px"></textarea>
-          <div class="row"><button class="btn primary" id="riskGo">${t('analyze')}</button><span class="tiny muted">${pick('التحليل يصف البنود ولا يقرر مصير العقد.', 'The analysis describes clauses; it does not decide the contract’s fate.')}</span></div>
+          <div class="row"><button class="btn primary" id="riskGo">${t('analyze')}</button>
+            <span class="tiny muted">${pick('التحليل يصف البنود ولا يقرر مصير العقد.', 'The analysis describes clauses; it does not decide the contract’s fate.')}</span></div>
         </div>
       </div>
       <div id="riskOut"></div>
@@ -734,18 +962,19 @@ async function renderRisk() {
   const run = async (text, name) => {
     if (!text || text.trim().length < 80) { toast(pick('النص قصير جدًا', 'The text is too short')); return; }
     $('#riskOut').innerHTML = `<div class="card card-pad stack"><div class="skel" style="width:40%"></div><div class="skel" style="width:80%"></div></div>`;
-    const res = await api('/api/analyze', { method: 'POST', body: JSON.stringify({ text, lang: LANG }) });
-    const c = res.counts;
+    const res = await api('/api/documents', { method: 'POST', body: { name: name || pick('تحليل عقد', 'Contract analysis'), mime: 'text/plain', text, lang: LANG } });
+    await refreshWorkspace();
+    const a = res.analysis;
     $('#riskOut').innerHTML = `
       <div class="stack">
         <div class="grid g3">
-          <div class="card kpi"><div class="v" style="color:var(--danger)">${num(c.high)}</div><div class="l">${t('risk_high')}</div></div>
-          <div class="card kpi"><div class="v" style="color:var(--warn)">${num(c.medium)}</div><div class="l">${t('risk_medium')}</div></div>
-          <div class="card kpi"><div class="v" style="color:var(--ok)">${num(c.low)}</div><div class="l">${t('risk_low')}</div></div>
+          <div class="card kpi"><div class="v" style="color:var(--danger)">${num(a.counts.high)}</div><div class="l">${t('risk_high')}</div></div>
+          <div class="card kpi"><div class="v" style="color:var(--warn)">${num(a.counts.medium)}</div><div class="l">${t('risk_medium')}</div></div>
+          <div class="card kpi"><div class="v" style="color:var(--ok)">${num(a.counts.low)}</div><div class="l">${t('risk_low')}</div></div>
         </div>
         <div class="card">
           <div class="card-head"><h2>${t('flags')}</h2><div class="hint">${esc(name || '')}</div></div>
-          <div class="card-pad stack" style="gap:10px">${res.flags.map(riskCardHtml).join('') || `<div class="empty">${pick('لا ملاحظات.', 'No findings.')}</div>`}</div>
+          <div class="card-pad stack" style="gap:10px">${(a.flags || []).map(riskCardHtml).join('') || `<div class="empty">${pick('لا ملاحظات.', 'No findings.')}</div>`}</div>
         </div>
         <div class="tiny muted">${pick('هذه ملاحظات آلية على صياغة البنود، وليست تقييمًا قانونيًا نهائيًا.', 'These are automated observations on clause wording, not a legal opinion.')}</div>
       </div>`;
@@ -758,122 +987,12 @@ async function renderRisk() {
   $('#riskGo').addEventListener('click', () => run($('#riskText').value, pick('نص ملصق', 'Pasted text')));
 }
 
-/* ------------------------------------------------------------------ cases */
-let OPEN_CASE = null;
-function renderCases() {
-  if (OPEN_CASE) return renderCaseDetail(OPEN_CASE);
-  renderShell(`
-    <div class="stack">
-      <div class="card">
-        <div class="card-head"><h2>${t('cases_title')}</h2><div class="hint">${num(STORE.cases.length)} ${pick('قضية', 'cases')}</div>
-          <button class="btn primary sm" id="newCase" style="margin-inline-start:12px">+ ${t('new_case')}</button></div>
-        <table class="tbl">
-          <thead><tr><th>${pick('القضية', 'Case')}</th><th>${t('client')}</th><th>${t('status')}</th><th>${t('due')}</th><th>${t('documents_attached')}</th></tr></thead>
-          <tbody>
-            ${STORE.cases.map((c) => `
-              <tr class="case-row" data-case="${c.id}">
-                <td style="font-weight:600">${esc(pick(c.title, c.title_en))}</td>
-                <td>${esc(pick(c.client, c.client_en || c.client))}</td>
-                <td><span class="status ${c.status}">${t('status_' + c.status)}</span></td>
-                <td class="tiny mono">${esc(c.due || '—')}</td>
-                <td class="tiny">${num((c.docs || []).length)}</td>
-              </tr>`).join('') || `<tr><td colspan="5" class="empty">${t('no_cases')}</td></tr>`}
-          </tbody>
-        </table>
-      </div>
-      <div id="newCaseForm"></div>
-    </div>`);
-  $('#newCase').addEventListener('click', () => {
-    $('#newCaseForm').innerHTML = `
-      <div class="card card-pad stack">
-        <h2 style="font-size:15px">${t('new_case')}</h2>
-        <div class="grid g2">
-          <div class="field"><label>${pick('العنوان', 'Title')}</label><input class="input" id="cTitle" placeholder="${t('case_title_ph')}"></div>
-          <div class="field"><label>${t('client')}</label><input class="input" id="cClient"></div>
-          <div class="field"><label>${t('status')}</label><select class="select" id="cStatus"><option value="open">${t('status_open')}</option><option value="active">${t('status_active')}</option><option value="closed">${t('status_closed')}</option></select></div>
-          <div class="field"><label>${t('due')}</label><input class="input" id="cDue" type="date"></div>
-        </div>
-        <div class="row"><button class="btn primary" id="saveCase">${pick('حفظ', 'Save')}</button></div>
-      </div>`;
-    $('#saveCase').addEventListener('click', () => {
-      const title = $('#cTitle').value.trim();
-      if (!title) { toast(pick('أدخل عنوان القضية', 'Enter a case title')); return; }
-      STORE.cases.unshift({ id: 'c' + Date.now(), title, title_en: title, client: $('#cClient').value.trim(), client_en: $('#cClient').value.trim(), status: $('#cStatus').value, opened: new Date().toISOString().slice(0, 10), due: $('#cDue').value, docs: [], tasks: [] });
-      save(); toast(t('saved')); renderCases();
-    });
-  });
-  $$('[data-case]').forEach((r) => r.addEventListener('click', () => { OPEN_CASE = r.dataset.case; renderCases(); }));
-}
-function renderCaseDetail(id) {
-  const c = STORE.cases.find((x) => x.id === id);
-  if (!c) { OPEN_CASE = null; return renderCases(); }
-  const docs = STORE.docs.filter((d) => (c.docs || []).includes(d.id));
-  renderShell(`
-    <div class="stack">
-      <div class="card">
-        <div class="card-head">
-          <button class="btn ghost sm" id="back">‹ ${t('cases_title')}</button>
-          <div><h2>${esc(pick(c.title, c.title_en))}</h2><div class="tiny muted">${esc(pick(c.client, c.client_en || c.client))}</div></div>
-          <div class="spacer"></div>
-          <select class="select" id="cStatus" style="width:auto">${['open', 'active', 'closed'].map((s) => `<option value="${s}" ${c.status === s ? 'selected' : ''}>${t('status_' + s)}</option>`).join('')}</select>
-        </div>
-        <div class="card-pad grid g4">
-          <div><div class="tiny muted">${t('opened')}</div><div class="mono">${esc(c.opened)}</div></div>
-          <div><div class="tiny muted">${t('due')}</div><div class="mono">${esc(c.due || '—')}</div></div>
-          <div><div class="tiny muted">${t('documents_attached')}</div><div class="mono">${num(docs.length)}</div></div>
-          <div><div class="tiny muted">${t('tasks')}</div><div class="mono">${num((c.tasks || []).filter((x) => !x.done).length)} / ${num((c.tasks || []).length)}</div></div>
-        </div>
-      </div>
-      <div class="grid g2">
-        <div class="card">
-          <div class="card-head"><h2>${t('tasks')}</h2></div>
-          <div class="card-pad stack" style="gap:8px">
-            ${(c.tasks || []).map((task) => `<label class="row" style="gap:9px"><input type="checkbox" data-task="${task.id}" ${task.done ? 'checked' : ''} style="accent-color:#2E6B4F"><span style="${task.done ? 'text-decoration:line-through;color:var(--muted)' : ''}">${esc(pick(task.title, task.title_en || task.title))}</span></label>`).join('') || `<div class="tiny muted">—</div>`}
-            <div class="row"><input class="input" id="newTask" placeholder="${pick('مهمة جديدة', 'New task')}" style="flex:1"><button class="btn sm" id="addTask">+</button></div>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-head"><h2>${t('documents_attached')}</h2></div>
-          <div class="card-pad stack" style="gap:8px">
-            ${docs.map((d) => `<div class="row" style="justify-content:space-between"><span>${esc(pick(d.name, d.name_en || d.name))}</span><span class="chip high">${num((d.counts || {}).high || 0)}</span></div>`).join('') || `<div class="tiny muted">—</div>`}
-            <select class="select" id="linkDoc"><option value="">${pick('إرفاق مستند محلل', 'Attach an analysed document')}</option>${STORE.docs.filter((d) => !(c.docs || []).includes(d.id)).map((d) => `<option value="${d.id}">${esc(pick(d.name, d.name_en || d.name))}</option>`).join('')}</select>
-          </div>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-head"><h2>${t('timeline')}</h2></div>
-        <div class="card-pad timeline">
-          <div class="tl-item"><div class="tl-dot"></div><div><div style="font-size:13.5px">${pick('فتح القضية', 'Case opened')}</div><div class="tiny muted">${esc(c.opened)}</div></div></div>
-          ${docs.map((d) => `<div class="tl-item"><div class="tl-dot"></div><div><div style="font-size:13.5px">${pick('تحليل مستند', 'Document analysed')}: ${esc(pick(d.name, d.name_en || d.name))}</div><div class="tiny muted">${esc(String(d.analyzed_at).slice(0, 10))}</div></div></div>`).join('')}
-          ${c.due ? `<div class="tl-item"><div class="tl-dot" style="background:var(--warn)"></div><div><div style="font-size:13.5px">${pick('موعد قادم', 'Upcoming date')}</div><div class="tiny muted mono">${esc(c.due)}</div></div></div>` : ''}
-        </div>
-      </div>
-    </div>`);
-  $('#back').addEventListener('click', () => { OPEN_CASE = null; renderCases(); });
-  $('#cStatus').addEventListener('change', (e) => { c.status = e.target.value; save(); renderCaseDetail(id); });
-  $$('[data-task]').forEach((cb) => cb.addEventListener('change', () => {
-    const task = c.tasks.find((x) => x.id === cb.dataset.task); task.done = cb.checked; save(); renderCaseDetail(id);
-  }));
-  $('#addTask')?.addEventListener('click', () => {
-    const v = $('#newTask').value.trim(); if (!v) return;
-    c.tasks.push({ id: 't' + Date.now(), title: v, title_en: v, done: false }); save(); renderCaseDetail(id);
-  });
-  $('#linkDoc')?.addEventListener('change', (e) => {
-    if (!e.target.value) return;
-    c.docs.push(e.target.value);
-    const d = STORE.docs.find((x) => x.id === e.target.value); if (d) d.case_id = c.id;
-    save(); renderCaseDetail(id);
-  });
-}
-
 /* ------------------------------------------------------------------ analytics */
 function barChart(items, color = 'var(--brass)') {
   const max = Math.max(1, ...items.map((i) => i.v));
-  return `<div class="stack" style="gap:9px">${items.map((i) => `
-    <div>
+  return `<div class="stack" style="gap:9px">${items.map((i) => `<div>
       <div class="row tiny" style="justify-content:space-between"><span>${esc(i.k)}</span><span class="mono muted">${num(i.v)}</span></div>
-      <div class="bar" style="margin-top:4px"><span style="width:${(i.v / max) * 100}%;background:${i.c || color}"></span></div>
-    </div>`).join('')}</div>`;
+      <div class="bar" style="margin-top:4px"><span style="width:${(i.v / max) * 100}%;background:${i.c || color}"></span></div></div>`).join('')}</div>`;
 }
 function lineChart(points) {
   const w = 560, h = 130, pad = 12;
@@ -883,95 +1002,58 @@ function lineChart(points) {
   const area = `${path} L${pad + (points.length - 1) * step},${h - pad} L${pad},${h - pad} Z`;
   return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:130px" preserveAspectRatio="none">
     <defs><linearGradient id="g1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#C79A5B" stop-opacity=".35"/><stop offset="100%" stop-color="#C79A5B" stop-opacity="0"/></linearGradient></defs>
-    <path d="${area}" fill="url(#g1)"/>
-    <path d="${path}" fill="none" stroke="#A9743A" stroke-width="2"/>
+    <path d="${area}" fill="url(#g1)"/><path d="${path}" fill="none" stroke="#A9743A" stroke-width="2"/>
     ${points.map((p, i) => `<circle cx="${pad + i * step}" cy="${h - pad - (p.v / max) * (h - pad * 2)}" r="2.6" fill="#0E2A24"/>`).join('')}
-  </svg>
-  <div class="row tiny muted" style="justify-content:space-between">${points.map((p) => `<span>${esc(p.k)}</span>`).join('')}</div>`;
+  </svg><div class="row tiny muted" style="justify-content:space-between">${points.map((p) => `<span>${esc(p.k)}</span>`).join('')}</div>`;
 }
 async function renderAnalytics() {
-  const meta = await api('/api/meta');
-  const sev = { high: 0, medium: 0, low: 0 };
-  for (const d of STORE.docs) { sev.high += (d.counts || {}).high || 0; sev.medium += (d.counts || {}).medium || 0; sev.low += (d.counts || {}).low || 0; }
-  const byStatus = ['open', 'active', 'closed'].map((s) => ({ k: t('status_' + s), v: STORE.cases.filter((c) => c.status === s).length }));
-  const topics = [...STORE.searches].slice(0, 6).map((s) => ({ k: pick(s.q, s.q_en || s.q), v: s.n || 1 }));
+  const meta = await ensureMeta();
+  const a = await api('/api/analytics');
+  const statusMap = { open: t('status_open'), active: t('status_active'), closed: t('status_closed') };
   const days = [...Array(7)].map((_, i) => {
     const d = new Date(Date.now() - (6 - i) * 864e5);
     const key = d.toISOString().slice(0, 10);
-    const n = STORE.searches.filter((s) => String(s.at).slice(0, 10) === key).length + STORE.docs.filter((x) => String(x.analyzed_at).slice(0, 10) === key).length;
-    return { k: d.toLocaleDateString(isAR() ? 'ar-EG' : 'en-GB', { weekday: 'short' }), v: n };
+    const hit = (a.by_day || []).find((x) => x.day === key);
+    return { k: d.toLocaleDateString(isAR() ? 'ar-EG' : 'en-GB', { weekday: 'short' }), v: hit ? hit.n : 0 };
   });
   renderShell(`
     <div class="stack">
       <div class="grid g4">
         <div class="card kpi"><div class="v">${num(meta.totals.articles)}</div><div class="l">${t('articles')} · ${t('corpus_docs')}</div><div class="d">${num(meta.totals.docs)} ${pick('مستند قانوني', 'statutes')}</div></div>
-        <div class="card kpi"><div class="v">${num(STORE.docs.length)}</div><div class="l">${t('processed')}</div><div class="d">${num(STORE.analyses)} ${pick('عملية تحليل', 'analyses')}</div></div>
-        <div class="card kpi"><div class="v">${num(STORE.cases.length)}</div><div class="l">${t('cases_title')}</div><div class="d">${num(STORE.cases.filter((c) => c.status !== 'closed').length)} ${pick('مفتوحة', 'open')}</div></div>
-        <div class="card kpi"><div class="v">${num(sev.high)}</div><div class="l">${t('risk_high')}</div><div class="d" style="color:var(--warn)">${num(sev.medium)} ${pick('متوسطة', 'medium')}</div></div>
+        <div class="card kpi"><div class="v">${num(a.documents)}</div><div class="l">${t('processed')}</div><div class="d">${num(a.searches)} ${pick('بحث', 'searches')}</div></div>
+        <div class="card kpi"><div class="v">${num(a.cases)}</div><div class="l">${t('cases_title')}</div><div class="d">${num(a.open_cases)} ${pick('مفتوحة', 'open')}</div></div>
+        <div class="card kpi"><div class="v">${num(a.findings.high)}</div><div class="l">${t('risk_high')}</div><div class="d" style="color:var(--warn)">${num(a.findings.medium)} ${pick('متوسطة', 'medium')}</div></div>
       </div>
       <div class="grid g2">
         <div class="card"><div class="card-head"><h2>${t('activity')}</h2></div><div class="card-pad">${lineChart(days)}</div></div>
-        <div class="card"><div class="card-head"><h2>${t('top_topics')}</h2></div><div class="card-pad">${barChart(topics)}</div></div>
-        <div class="card"><div class="card-head"><h2>${t('by_status')}</h2></div><div class="card-pad">${barChart(byStatus, 'var(--deep)')}</div></div>
-        <div class="card"><div class="card-head"><h2>${t('by_severity')}</h2></div><div class="card-pad">${barChart([{ k: t('risk_high'), v: sev.high, c: 'var(--danger)' }, { k: t('risk_medium'), v: sev.medium, c: 'var(--warn)' }, { k: t('risk_low'), v: sev.low, c: 'var(--ok)' }])}</div></div>
+        <div class="card"><div class="card-head"><h2>${t('top_topics')}</h2></div><div class="card-pad">${(a.top_topics || []).length ? barChart(a.top_topics.map((x) => ({ k: x.q, v: x.n }))) : `<div class="empty">${pick('لا بحث بعد.', 'No searches yet.')}</div>`}</div></div>
+        <div class="card"><div class="card-head"><h2>${t('by_status')}</h2></div><div class="card-pad">${barChart((a.by_status || []).map((x) => ({ k: statusMap[x.status] || x.status, v: x.n })), 'var(--deep)')}</div></div>
+        <div class="card"><div class="card-head"><h2>${t('by_severity')}</h2></div><div class="card-pad">${barChart([
+          { k: t('risk_high'), v: a.findings.high, c: 'var(--danger)' },
+          { k: t('risk_medium'), v: a.findings.medium, c: 'var(--warn)' },
+          { k: t('risk_low'), v: a.findings.low, c: 'var(--ok)' }])}</div></div>
       </div>
       <div class="tiny muted">${t('footer_note')}</div>
     </div>`);
 }
 
-/* ------------------------------------------------------------------ users */
-function renderUsers() {
-  const perms = ['assistant', 'documents', 'search', 'cases', 'risk', 'analytics', 'users'];
-  const matrix = {
-    admin: { assistant: 'full', documents: 'full', search: 'full', cases: 'full', risk: 'full', analytics: 'full', users: 'full' },
-    lawyer: { assistant: 'full', documents: 'full', search: 'full', cases: 'full', risk: 'full', analytics: 'full', users: 'no' },
-    researcher: { assistant: 'full', documents: 'read', search: 'full', cases: 'no', risk: 'full', analytics: 'no', users: 'no' },
-  };
-  renderShell(`
-    <div class="stack">
-      <div class="card"><div class="card-pad row"><span class="muted small">${t('users_lead')}</span></div></div>
-      <div class="card">
-        <div class="card-head"><h2>${t('permission')}</h2></div>
-        <table class="tbl">
-          <thead><tr><th>${t('permission')}</th>${['admin', 'lawyer', 'researcher'].map((r) => `<th>${t('role_' + r)}</th>`).join('')}</tr></thead>
-          <tbody>
-            ${perms.map((p) => `<tr><td>${t('perms_' + p)}</td>${['admin', 'lawyer', 'researcher'].map((r) => {
-              const v = matrix[r][p];
-              return `<td>${v === 'full' ? `<span class="chip low">${t('yes')}</span>` : v === 'read' ? `<span class="chip">${t('read')}</span>` : `<span class="chip">${t('no')}</span>`}</td>`;
-            }).join('')}</tr>`).join('')}
-          </tbody>
-        </table>
-      </div>
-      <div class="card">
-        <div class="card-head"><h2>${t('signin_pick')}</h2></div>
-        <table class="tbl">
-          <thead><tr><th>${t('role')}</th><th>${t('email')}</th><th>${t('status')}</th></tr></thead>
-          <tbody>${ACCOUNTS.map((a) => `<tr><td>${esc(isAR() ? a.name : a.name_en)} · ${roleLabel(a.role)}</td><td class="mono tiny">${a.email}</td><td><span class="chip low">${pick('نشط', 'active')}</span></td></tr>`).join('')}</tbody>
-        </table>
-      </div>
-    </div>`);
-}
-
 /* ------------------------------------------------------------------ corpus */
 async function renderCorpus() {
-  const meta = await api('/api/meta');
+  const meta = await ensureMeta();
   renderShell(`
     <div class="stack">
       <div class="card">
         <div class="card-head"><h2>${t('corpus_docs')}</h2><div class="hint">${num(meta.totals.articles)} ${t('articles')} · ${num(meta.totals.docs)} ${pick('مستند', 'documents')}</div></div>
         <table class="tbl">
           <thead><tr><th>${pick('المستند', 'Document')}</th><th>${t('filter_cat')}</th><th>${t('year')}</th><th>${t('articles')}</th><th>${t('pages')}</th><th>${t('source')}</th></tr></thead>
-          <tbody>
-            ${meta.docs.map((d) => `
-              <tr>
-                <td><div style="font-weight:600">${esc(pick(d.title_ar, d.title_en))}</div><div class="tiny muted">${esc(pick(d.ref_ar, d.ref_en))}</div></td>
-                <td><span class="chip">${esc(pick(d.category_ar, d.category_en))}</span></td>
-                <td class="mono tiny">${d.year}</td>
-                <td class="mono">${num(d.articles)}</td>
-                <td class="mono tiny">${num(d.pages)}</td>
-                <td><a class="tiny" href="${esc(d.source_url)}" target="_blank" rel="noopener">${esc(pick(d.source_name_ar, d.source_name_en))} ↗</a></td>
-              </tr>`).join('')}
-          </tbody>
+          <tbody>${meta.docs.map((d) => `<tr>
+            <td><div style="font-weight:600">${esc(pick(d.title_ar, d.title_en))}</div><div class="tiny muted">${esc(pick(d.ref_ar, d.ref_en))}</div></td>
+            <td><span class="chip">${esc(pick(d.category_ar, d.category_en))}</span></td>
+            <td class="mono tiny">${d.year}</td>
+            <td class="mono">${num(d.articles)}</td>
+            <td class="mono tiny">${num(d.pages)}</td>
+            <td><a class="tiny" href="${esc(d.source_url)}" target="_blank" rel="noopener">${esc(pick(d.source_name_ar, d.source_name_en))} ↗</a></td>
+          </tr>`).join('')}</tbody>
         </table>
       </div>
       <div class="card card-pad">
@@ -982,21 +1064,68 @@ async function renderCorpus() {
     </div>`);
 }
 
+/* ------------------------------------------------------------------ users (admin) */
+async function renderUsers() {
+  const data = await api('/api/admin/users');
+  const perms = ['assistant', 'documents', 'search', 'cases', 'risk', 'analytics', 'users'];
+  const matrix = {
+    admin: { assistant: 'full', documents: 'full', search: 'full', cases: 'full', risk: 'full', analytics: 'full', users: 'full' },
+    lawyer: { assistant: 'full', documents: 'full', search: 'full', cases: 'full', risk: 'full', analytics: 'full', users: 'no' },
+    researcher: { assistant: 'full', documents: 'read', search: 'full', cases: 'no', risk: 'full', analytics: 'no', users: 'no' },
+  };
+  renderShell(`
+    <div class="stack">
+      <div class="card"><div class="card-pad stack"><span class="muted small">${t('users_lead')}</span><span class="tiny muted">${pick('الأدوار هنا مستويات صلاحية داخل مساحة العمل فقط، وليست تحققًا من ترخيص المحاماة أو أي صفة مهنية.', 'Roles here are permission levels inside the workspace only. They are not a check of a law licence or any professional status.')}</span></div></div>
+      <div class="card">
+        <div class="card-head"><h2>${t('members')}</h2><div class="hint">${num(data.users.length)}</div></div>
+        <table class="tbl">
+          <thead><tr><th>${t('name')}</th><th>${t('email')}</th><th>${t('role')}</th><th>${pick('آخر دخول', 'Last sign-in')}</th><th>${t('change_role')}</th></tr></thead>
+          <tbody>${data.users.map((u) => `<tr>
+            <td>${esc(u.name)}</td>
+            <td class="tiny" dir="ltr">${esc(u.email)}</td>
+            <td><span class="chip">${roleLabel(u.role)}</span></td>
+            <td class="tiny muted">${esc(dstr(u.last_login_at) || '—')}</td>
+            <td><select class="select" data-user="${u.id}" style="width:auto">${['admin', 'lawyer', 'researcher'].map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${roleLabel(r)}</option>`).join('')}</select></td>
+          </tr>`).join('')}</tbody>
+        </table>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>${t('permission')}</h2></div>
+        <table class="tbl">
+          <thead><tr><th>${t('permission')}</th>${['admin', 'lawyer', 'researcher'].map((r) => `<th>${roleLabel(r)}</th>`).join('')}</tr></thead>
+          <tbody>${perms.map((p) => `<tr><td>${t('perms_' + p)}</td>${['admin', 'lawyer', 'researcher'].map((r) => {
+            const v = matrix[r][p];
+            return `<td>${v === 'full' ? `<span class="chip low">${t('yes')}</span>` : v === 'read' ? `<span class="chip">${t('read')}</span>` : `<span class="chip">${t('no')}</span>`}</td>`;
+          }).join('')}</tr>`).join('')}</tbody>
+        </table>
+      </div>
+    </div>`);
+  $$('[data-user]').forEach((sel) => sel.addEventListener('change', async () => {
+    await api('/api/admin/users/' + sel.dataset.user, { method: 'PATCH', body: { role: sel.value } });
+    toast(t('saved')); renderUsers();
+  }));
+}
+
 /* ------------------------------------------------------------------ router + boot */
 async function render() {
-  if (!STORE.user) return renderAuth();
+  if (!ME) {
+    try { const me = await api('/api/me'); ME = me.user; await refreshWorkspace(); }
+    catch (e) { ME = null; return renderAuth(); }
+  }
   const allowed = NAV.find((n) => n.key === ROUTE);
-  if (!allowed || !allowed.roles.includes(STORE.user.role)) ROUTE = NAV.find((n) => n.roles.includes(STORE.user.role)).key;
+  if (!allowed || !allowed.roles.includes(ME.role)) ROUTE = NAV.find((n) => n.roles.includes(ME.role)).key;
   try {
     if (ROUTE === 'assistant') return renderAssistant();
     if (ROUTE === 'documents') return renderDocuments();
     if (ROUTE === 'search') return renderSearch();
     if (ROUTE === 'cases') return renderCases();
+    if (ROUTE === 'clients') return renderClients();
     if (ROUTE === 'risk') return renderRisk();
     if (ROUTE === 'analytics') return renderAnalytics();
-    if (ROUTE === 'users') return renderUsers();
     if (ROUTE === 'corpus') return renderCorpus();
+    if (ROUTE === 'users') return renderUsers();
   } catch (e) {
+    if (String(e.message) === 'unauthorized') { ME = null; return renderAuth(); }
     renderShell(`<div class="card card-pad"><p class="muted">${pick('حدث خطأ في تحميل القسم.', 'Something went wrong loading this section.')} <code class="tiny">${esc(e.message)}</code></p></div>`);
   }
 }

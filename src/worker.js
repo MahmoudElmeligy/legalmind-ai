@@ -1,515 +1,343 @@
-// LegalMind AI - demo worker.
-// Retrieval + citation layer over a bundled corpus of publicly published Egyptian legal texts.
-// Answers are produced by a language model only when retrieved sources are supplied; otherwise an
-// extractive answer is returned. Nothing here is legal advice.
-import corpus from './corpus.js';
-import templates from './templates.js';
+// LegalMind AI — Worker: auth, per-account data in D1, corpus retrieval, analysis.
+import { meta, search, ask, analyze, templateText } from './legal.js';
+import { hashPassword, verifyPassword, sha256, randomToken, sessionCookie, clearCookie, readCookie, validEmail, SESSION_COOKIE, SESSION_DAYS } from './auth.js';
 
-const MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-const FALLBACK_MODEL = '@cf/openai/gpt-oss-20b';
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
+const uid = (p) => `${p}_${randomToken(12).replace(/[-_]/g, '').slice(0, 18)}`;
+const now = () => new Date().toISOString();
 
-/* ---------------------------------------------------------------- text utils */
-
-const AR_DIACRITICS = /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED]/g;
-const STOP = new Set(('من في على عن الى إلى ان أن إن ما لا هل ثم او أو و التي الذي هذا هذه كان يكون مع بعد قبل كل أي اي بين عند كما قد لم لن هو هي هم نحن أنا انا ذلك تلك حيث اذ إذ متى كيف لماذا ايضا أيضا وقد وكان ولا وما ومن وفي وعن وعلى الا إلا لكن لكنه فإن فان به بها له لها فيه فيها عليه عليها اليه إليه عنه عنها').split(/\s+/));
-
-export function norm(s) {
-  return String(s || '')
-    .normalize('NFKC')
-    .replace(AR_DIACRITICS, '')
-    .replace(/\u0640/g, '')
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ى/g, 'ي')
-    .replace(/ة/g, 'ه')
-    .replace(/ؤ/g, 'و')
-    .replace(/ئ/g, 'ي')
-    .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
-    .toLowerCase();
-}
-function stripPrefix(w) {
-  if (w.length > 4 && /^(وال|بال|كال|فال|لل|ال)/.test(w)) return w.replace(/^(وال|بال|كال|فال|لل|ال)/, '');
-  if (w.length > 3 && /^[وفبكل]/.test(w)) return w.slice(1);
-  return w;
-}
-export function tokens(s) {
-  const out = [];
-  const parts = norm(s).replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/);
-  for (const p of parts) {
-    if (!p || p.length < 2) continue;
-    if (STOP.has(p)) continue;
-    const t = stripPrefix(p);
-    if (t.length < 2 || STOP.has(t)) continue;
-    out.push(t);
+/* ------------------------------------------------------------------ auth helpers */
+async function currentUser(request, env) {
+  const token = readCookie(request, SESSION_COOKIE);
+  if (!token) return null;
+  const hash = await sha256(token);
+  const row = await env.DB.prepare(
+    'SELECT u.id, u.email, u.name, u.role, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'
+  ).bind(hash).first();
+  if (!row) return null;
+  if (row.expires_at < now()) {
+    await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(hash).run();
+    return null;
   }
-  return out;
+  return { id: row.id, email: row.email, name: row.name, role: row.role };
 }
 
-/* ---------------------------------------------------------------- BM25 index */
-
-const K1 = 1.35, B = 0.72;
-function buildIndex(articles) {
-  const docs = articles.map((a) => {
-    const tf = new Map();
-    const tk = tokens(a.t);
-    for (const t of tk) tf.set(t, (tf.get(t) || 0) + 1);
-    return { a, tf, len: tk.length || 1, norm: norm(a.t) };
-  });
-  const df = new Map();
-  for (const d of docs) for (const t of d.tf.keys()) df.set(t, (df.get(t) || 0) + 1);
-  const avg = docs.reduce((s, d) => s + d.len, 0) / Math.max(1, docs.length);
-  return { docs, df, avg, N: docs.length };
-}
-const INDEX = buildIndex(corpus.articles);
-
-function scoreDocs(qtokens, filter) {
-  const qset = [...new Set(qtokens)];
-  const scored = [];
-  for (const d of INDEX.docs) {
-    if (filter && !filter(d.a)) continue;
-    let s = 0;
-    for (const t of qset) {
-      const f = d.tf.get(t);
-      if (!f) continue;
-      const df = INDEX.df.get(t) || 0;
-      const idf = Math.log(1 + (INDEX.N - df + 0.5) / (df + 0.5));
-      s += idf * ((f * (K1 + 1)) / (f + K1 * (1 - B + (B * d.len) / INDEX.avg)));
-    }
-    if (s > 0) scored.push({ a: d.a, score: s });
-  }
-  scored.sort((x, y) => y.score - x.score);
-  return scored;
+async function startSession(env, user, request) {
+  const token = randomToken(32);
+  const hash = await sha256(token);
+  const expires = new Date(Date.now() + SESSION_DAYS * 864e5).toISOString();
+  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at, user_agent) VALUES (?,?,?,?,?)')
+    .bind(hash, user.id, now(), expires, (request.headers.get('User-Agent') || '').slice(0, 180)).run();
+  return token;
 }
 
-function docOf(a) { return corpus.docs[a.d]; }
-function citeOf(a) {
-  const d = docOf(a);
+const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name, role: u.role });
+const changed = (res) => (res && res.meta && typeof res.meta.changes === 'number') ? res.meta.changes : 0;
+
+/* ------------------------------------------------------------------ workspace read */
+async function workspace(env, user) {
+  const [clients, cases, tasks, documents, analyses, searches] = await Promise.all([
+    env.DB.prepare('SELECT * FROM clients WHERE user_id = ? ORDER BY created_at DESC').bind(user.id).all(),
+    env.DB.prepare('SELECT * FROM cases WHERE user_id = ? ORDER BY opened_at DESC').bind(user.id).all(),
+    env.DB.prepare('SELECT * FROM tasks WHERE user_id = ? ORDER BY created_at ASC').bind(user.id).all(),
+    env.DB.prepare('SELECT id, case_id, name, mime, chars, created_at FROM documents WHERE user_id = ? ORDER BY created_at DESC').bind(user.id).all(),
+    env.DB.prepare('SELECT id, document_id, summary, summary_mode, clauses, high, medium, low, entities, stats, created_at FROM analyses WHERE user_id = ? ORDER BY created_at DESC').bind(user.id).all(),
+    env.DB.prepare('SELECT q, results, created_at FROM searches WHERE user_id = ? ORDER BY created_at DESC LIMIT 40').bind(user.id).all(),
+  ]);
+  const analysisByDoc = {};
+  for (const a of analyses.results || []) analysisByDoc[a.document_id] = a;
   return {
-    doc_id: d.id,
-    title_ar: d.title_ar, title_en: d.title_en,
-    ref_ar: d.ref_ar, ref_en: d.ref_en,
-    article: a.n, article_note: a.x || null, page: a.p,
-    text: a.t,
-    source_url: d.source_url,
-    source_name_ar: d.source_name_ar, source_name_en: d.source_name_en,
-    category: d.category,
+    user: publicUser(user),
+    clients: clients.results || [],
+    cases: (cases.results || []).map((c) => ({ ...c, tasks: (tasks.results || []).filter((t) => t.case_id === c.id) })),
+    tasks: tasks.results || [],
+    documents: (documents.results || []).map((d) => ({ ...d, analysis: analysisByDoc[d.id] || null })),
+    analyses: analyses.results || [],
+    searches: searches.results || [],
   };
 }
 
-export function search(q, opts = {}) {
-  const qt = tokens(q);
-  if (!qt.length) return { total: 0, results: [] };
-  const cat = opts.category && opts.category !== 'all' ? opts.category : null;
-  const docId = opts.doc && opts.doc !== 'all' ? opts.doc : null;
-  const filter = (a) => {
-    const d = docOf(a);
-    if (cat && d.category !== cat) return false;
-    if (docId && d.id !== docId) return false;
-    return true;
-  };
-  let scored = scoreDocs(qt, filter);
-  const qn = norm(q).trim();
-  if (qn.length > 8) {
-    for (const s of scored) {
-      const d = INDEX.docs.find((x) => x.a === s.a);
-      if (d && d.norm.includes(qn)) s.score *= 1.6;
-    }
-    scored.sort((x, y) => y.score - x.score);
-  }
-  const offset = Math.max(0, parseInt(opts.offset || '0', 10) || 0);
-  const limit = Math.min(50, Math.max(1, parseInt(opts.limit || '12', 10) || 12));
-  const slice = scored.slice(offset, offset + limit);
+async function analytics(env, user) {
+  const one = async (sql, ...args) => (await env.DB.prepare(sql).bind(user.id, ...args).first()) || {};
+  const docs = await one('SELECT COUNT(*) AS n FROM documents WHERE user_id = ?');
+  const cases = await one('SELECT COUNT(*) AS n FROM cases WHERE user_id = ?');
+  const openCases = await one("SELECT COUNT(*) AS n FROM cases WHERE user_id = ? AND status != 'closed'");
+  const findings = await one('SELECT SUM(high) AS high, SUM(medium) AS medium, SUM(low) AS low FROM analyses WHERE user_id = ?');
+  const searches = await one('SELECT COUNT(*) AS n FROM searches WHERE user_id = ?');
+  const byStatus = await env.DB.prepare('SELECT status, COUNT(*) AS n FROM cases WHERE user_id = ? GROUP BY status').bind(user.id).all();
+  const byDay = await env.DB.prepare(
+    "SELECT substr(created_at,1,10) AS day, COUNT(*) AS n FROM searches WHERE user_id = ? AND created_at >= ? GROUP BY day"
+  ).bind(user.id, new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10)).all();
+  const topics = await env.DB.prepare(
+    'SELECT q, COUNT(*) AS n FROM searches WHERE user_id = ? GROUP BY q ORDER BY n DESC, q ASC LIMIT 6'
+  ).bind(user.id).all();
+  const avgMs = await env.DB.prepare("SELECT AVG(CAST(json_extract(stats, '$.ms') AS INTEGER)) AS ms FROM analyses WHERE user_id = ?").bind(user.id).first();
   return {
-    total: scored.length,
-    offset,
-    limit,
-    results: slice.map((s) => ({ ...citeOf(s.a), score: Math.round(s.score * 100) / 100 })),
+    documents: docs.n || 0,
+    cases: cases.n || 0,
+    open_cases: openCases.n || 0,
+    findings: { high: findings.high || 0, medium: findings.medium || 0, low: findings.low || 0 },
+    searches: searches.n || 0,
+    by_status: byStatus.results || [],
+    by_day: byDay.results || [],
+    top_topics: topics.results || [],
+    avg_analysis_ms: Math.round((avgMs && avgMs.ms) || 0),
   };
 }
 
-/* ---------------------------------------------------------------- demo data meta */
-
-export function meta() {
-  const byCat = {};
-  for (const d of corpus.docs) byCat[d.category] = (byCat[d.category] || 0) + d.articles;
-  return {
-    generated: corpus.generated,
-    note_ar: corpus.note_ar, note_en: corpus.note_en,
-    docs: corpus.docs.map((d) => ({
-      id: d.id, title_ar: d.title_ar, title_en: d.title_en, ref_ar: d.ref_ar, ref_en: d.ref_en,
-      category: d.category, category_ar: d.category_ar, category_en: d.category_en,
-      year: d.year, jurisdiction: d.jurisdiction, jurisdiction_en: d.jurisdiction_en,
-      articles: d.articles, pages: d.pages, chars: d.chars,
-      source_url: d.source_url, source_name_ar: d.source_name_ar, source_name_en: d.source_name_en,
-    })),
-    totals: { docs: corpus.docs.length, articles: corpus.articles.length, categories: Object.keys(byCat).length, chars: corpus.articles.reduce((s, a) => s + a.t.length, 0) },
-    templates: templates.templates.map((t) => ({ id: t.id, title_ar: t.title_ar, title_en: t.title_en, type_ar: t.type_ar, type_en: t.type_en, clauses: t.clauses.length })),
-    templates_note_ar: templates.note_ar, templates_note_en: templates.note_en,
-  };
-}
-
-export function templateText(id) {
-  const t = templates.templates.find((x) => x.id === id);
-  if (!t) return null;
-  return { ...t, text: t.clauses.map((c, i) => `المادة ${i + 1} — ${c.h_ar}\n${c.t_ar}`).join('\n\n') };
-}
-
-/* ---------------------------------------------------------------- risk rules */
-
-const RULES = [
-  { id: 'unlimited-liability', sev: 'high', re: /مسؤولية[^.]{0,40}(دون حد|بلا حد|غير محدودة|الكاملة)[^.]{0,60}|دون حد أقصى للمسؤولية|دون حد أقصى/,
-    ar: 'مسؤولية مفتوحة دون سقف مالي', en: 'Open-ended liability with no cap',
-    why_ar: 'البند يفتح المسؤولية دون سقف، فتتحول أي مخالفة صغيرة إلى مبلغ غير محدد يمكن أن يتجاوز قيمة العقد نفسه.',
-    why_en: 'The clause leaves liability uncapped, so a small breach can expose the party to an amount larger than the contract value.',
-    q_ar: ['ما السقف الأقصى للمسؤولية الذي نقبله؟', 'هل يمكن ربط السقف بقيمة العقد أو بالأجر المدفوع؟'],
-    q_en: ['What liability cap do we accept?', 'Can the cap be tied to the contract value or fees paid?'] },
-  { id: 'one-sided-termination', sev: 'high', re: /(يجوز للطرف الأول|يجوز للمالك|يجوز لصاحب العمل|يجوز للعميل)[^.]{0,80}(في أي وقت|دون إبداء أسباب|فورًا|فورا)[^.]{0,80}(دون|بإخطار)/,
-    ar: 'إنهاء من طرف واحد دون مقابل', en: 'One-sided termination with no compensation',
-    why_ar: 'الطرف الآخر يستطيع الخروج في أي وقت بينما يتحمل الطرف المقابل تكاليف الإعداد والالتزامات المستمرة.',
-    why_en: 'The other side can exit at will while the counterparty carries setup costs and ongoing obligations.',
-    q_ar: ['ما الحد الأدنى للإخطار؟', 'هل يوجد تعويض عن الإنهاء المبكر؟'],
-    q_en: ['What is the minimum notice period?', 'Is there any compensation for early termination?'] },
-  { id: 'waiver-of-rights', sev: 'high', re: /تنازل[^.]{0,60}(نهائيًا|نهائيا|عن أي حقوق|عن حقوقه)|التنازل نهائيًا عن أي حقوق/,
-    ar: 'تنازل عن حقوق مقررة قانونًا', en: 'Waiver of statutory rights',
-    why_ar: 'التنازل المسبق عن حقوق مقررة قانونًا قد يكون باطلًا في بعض الأحكام، ويضع الطرف في موقف أضعف في أي نزاع.',
-    why_en: 'A blanket advance waiver of statutory rights may be unenforceable and leaves the party weaker in any dispute.',
-    q_ar: ['أي الحقوق تحديدًا المطلوب التنازل عنها؟', 'هل التنازل مشروط بمقابل واضح؟'],
-    q_en: ['Which specific rights are being waived?', 'Is the waiver tied to clear consideration?'] },
-  { id: 'unilateral-amendment', sev: 'high', re: /(يجوز للطرف الأول|يجوز للعميل|يجوز للشركة|يجوز لصاحب العمل)[^.]{0,60}(تعديل)[^.]{0,60}(منفردًا|منفردا|بإخطار|دون موافقة)/,
-    ar: 'تعديل العقد من طرف واحد', en: 'Unilateral amendment right',
-    why_ar: 'حق التعديل المنفرد يعني أن الشروط التي وافقت عليها اليوم قد تتغير غدًا دون موافقتك.',
-    why_en: 'A unilateral amendment right means the terms you agreed to can change tomorrow without your consent.',
-    q_ar: ['هل التعديل مقصور على نطاق محدد؟', 'هل يوجد حق رفض أو إنهاء عند التعديل؟'],
-    q_en: ['Is the amendment limited to a defined scope?', 'Is there a right to object or terminate on amendment?'] },
-  { id: 'foreign-law-forum', sev: 'high', re: /يخضع[^.]{0,60}(لقانون|لأحكام قانون)[^.]{0,60}(إنجلترا|ديلاوير|سويسرا|أجنبي|الولايات المتحدة)|تختص محاكم لندن|مركز تحكيم بدولة/,
-    ar: 'قانون أجنبي أو تحكيم خارج مصر', en: 'Foreign governing law or offshore arbitration',
-    why_ar: 'اللجوء لقانون ومحكمة أجنبية يرفع تكلفة التقاضي ويجعل إنفاذ أي حكم أصعب داخل مصر.',
-    why_en: 'A foreign forum raises the cost of any dispute and makes enforcement inside Egypt harder.',
-    q_ar: ['هل يمكن تعديل القانون الواجب التطبيق إلى القانون المصري؟', 'من يتحمل تكاليف التحكيم؟'],
-    q_en: ['Can the governing law move to Egyptian law?', 'Who bears the arbitration costs?'] },
-  { id: 'auto-renewal', sev: 'medium', re: /(تجديد تلقائي|يُجدد العقد تلقائيًا|يجدد العقد تلقائيا)/,
-    ar: 'تجديد تلقائي بمدة إخطار طويلة', en: 'Automatic renewal with a long notice window',
-    why_ar: 'التجديد التلقائي مع نافذة إخطار طويلة يجعل تفويت موعد الإخطار التزامًا بعقد لم تعد تريده.',
-    why_en: 'Auto-renewal plus a long notice window turns a missed date into another full term.',
-    q_ar: ['كم مدة الإخطار المطلوبة لعدم التجديد؟', 'هل يمكن تحويلها إلى تجديد باتفاق صريح؟'],
-    q_en: ['How long is the non-renewal notice?', 'Can renewal require explicit agreement instead?'] },
-  { id: 'excessive-penalty', sev: 'high', re: /(شرط جزائي|غرامة تأخير|تعويض مقطوع)[^.]{0,80}(أضعاف|دون حد أقصى|عن كل يوم|عن كل أسبوع|٥٠٠٫٠٠٠)/,
-    ar: 'شرط جزائي أو غرامة تأخير غير متناسبة', en: 'Disproportionate penalty or delay damages',
-    why_ar: 'الغرامة اليومية أو المتعددة بلا سقف قد تتجاوز قيمة العقد كله خلال أسابيع، وقد تفتح باب المطالبة القضائية بتخفيضها.',
-    why_en: 'Uncapped daily or multiplied penalties can exceed the whole contract value within weeks and invite litigation over reduction.',
-    q_ar: ['هل يوجد سقف للغرامة كنسبة من قيمة العقد؟', 'هل تُحسب على أيام التأخير الفعلية فقط؟'],
-    q_en: ['Is there a cap as a percentage of contract value?', 'Do penalties apply only to actual delay days?'] },
-  { id: 'long-payment', sev: 'medium', re: /(تسعين يومًا|ستين يومًا|٩٠ يومًا|٦٠ يومًا)[^.]{0,40}(من تاريخ الفاتورة|من الفاتورة)/,
-    ar: 'مدة سداد طويلة', en: 'Long payment term',
-    why_ar: 'مدة السداد الطويلة تحمّل المورد تكلفة التمويل، وأي تأخير إضافي فيها يصبح ضغطًا نقديًا مباشرًا.',
-    why_en: 'A long payment window shifts financing cost to the supplier, and any further delay becomes direct cash pressure.',
-    q_ar: ['ما مدة السداد المعتادة في هذا القطاع؟', 'هل يوجد تعويض عن التأخير في السداد؟'],
-    q_en: ['What is the market-standard payment term?', 'Is there compensation for late payment?'] },
-  { id: 'broad-noncompete', sev: 'medium', re: /حظر المنافسة|عدم العمل في أي شركة[^.]{0,80}(سنوات|سنين)/,
-    ar: 'حظر منافسة واسع جغرافيا وطويل', en: 'Broad geographic and time non-compete',
-    why_ar: 'حظر المنافسة لسنوات وبلا حدود جغرافية قد يمنع الطرف من العمل في مجاله بالكامل، وهو ما قد لا يصمد أمام القضاء.',
-    why_en: 'A multi-year, geography-wide restriction can bar the person from their whole field and may not survive judicial review.',
-    q_ar: ['ما النطاق الجغرافي والمدة المعقولان؟', 'هل يوجد مقابل مالي مقابل الحظر؟'],
-    q_en: ['What geographic scope and duration are reasonable?', 'Is there paid consideration for the restriction?'] },
-  { id: 'no-liability-owner', sev: 'high', re: /لا يتحمل (المالك|الطرف الأول|العميل)[^.]{0,60}أي مسؤولية|دون أي تعويض عن الأرباح المتوقعة/,
-    ar: 'إعفاء طرف من كل مسؤولية', en: 'Full exclusion of one side’s liability',
-    why_ar: 'الإعفاء الكامل لطرف مع تحميل الطرف الآخر كل الأضرار يجعل العقد غير متوازن ويصعب الدفاع عنه في نزاع.',
-    why_en: 'A full exemption for one side while loading all damage on the other makes the contract unbalanced and hard to defend.',
-    q_ar: ['هل يمكن توزيع المسؤولية بالتساوي بين الطرفين؟', 'هل يشمل الإعفاء الإهمال الجسيم؟'],
-    q_en: ['Can liability be shared equally?', 'Does the exclusion cover gross negligence?'] },
-  { id: 'ip-overreach', sev: 'medium', re: /(الملكية الفكرية)[^.]{0,80}(خارج ساعات العمل|أجهزته الخاصة)/,
-    ar: 'انتقال ملكية فكرية واسع جدًا', en: 'Very broad IP assignment',
-    why_ar: 'انتقال ملكية أي عمل ينتجه الشخص حتى خارج ساعات العمل وبأجهزته الخاصة يمس أعماله الشخصية والمستقلة.',
-    why_en: 'Assigning everything produced even off-hours and on personal devices reaches the person’s own independent work.',
-    q_ar: ['هل يمكن قصر الانتقال على الأعمال المتعلقة بالعمل؟', 'ما موقف المشاريع الشخصية السابقة؟'],
-    q_en: ['Can the assignment be limited to work-related output?', 'What about prior personal projects?'] },
-  { id: 'indefinite-confidentiality', sev: 'medium', re: /(سرية)[^.]{0,60}(مدة غير محددة|غير محددة|دون أي مقابل|بعد انتهاء العقد)/,
-    ar: 'التزام سرية مفتوح المدة', en: 'Open-ended confidentiality duty',
-    why_ar: 'التزام السرية بلا مدة ولا مقابل يقيّد الطرف إلى ما لا نهاية ويصعب إثبات الوفاء به.',
-    why_en: 'An unlimited, unpaid confidentiality duty restricts the party indefinitely and is hard to prove compliance with.',
-    q_ar: ['ما المدة المعقولة للسرية (سنتان إلى خمس)؟', 'هل يوجد استثناء للمعلومات المعلنة؟'],
-    q_en: ['What is a reasonable term (2-5 years)?', 'Is publicly available information excluded?'] },
-  { id: 'no-force-majeure', sev: 'medium', re: /قوة قاهرة/, negate: true,
-    ar: 'لا يوجد بند قوة قاهرة', en: 'No force majeure clause',
-    why_ar: 'غياب بند القوة القاهرة يعني أن أي توقف خارج السيطرة (تعطل، قرار إداري، كارثة) قد يُحمّل الطرف المسؤولية.',
-    why_en: 'Without a force majeure clause, any interruption outside the party’s control can be treated as a breach.',
-    q_ar: ['هل نضيف بند قوة قاهرة يوقف الالتزامات مؤقتًا؟', 'ما الإخطار المطلوب عند وقوعها؟'],
-    q_en: ['Should we add a force majeure clause suspending obligations?', 'What notice is required when it occurs?'] },
-  { id: 'data-transfer', sev: 'high', re: /(بيانات|معلومات)[^.]{0,80}(خارج مصر|مزودي خدمات)[^.]{0,80}(دون|بلا)[^.]{0,40}(موافقة|ضمانات)/,
-    ar: 'نقل بيانات بلا ضمانات حماية', en: 'Data transfer without protection guarantees',
-    why_ar: 'نقل بيانات خارج مصر دون ضمانات تعاقدية يخالف قواعد حماية البيانات ويعرّض الطرف لمسؤولية تنظيمية.',
-    why_en: 'Transferring data abroad without contractual safeguards breaches data-protection expectations and exposes the party to regulatory risk.',
-    q_ar: ['ما الضمانات التعاقدية المطلوبة للنقل؟', 'من المسؤول عن أي اختراق للبيانات؟'],
-    q_en: ['What contractual safeguards are required?', 'Who is liable for a data breach?'] },
-  { id: 'assignment-consent', sev: 'low', re: /(التنازل|تأجير من الباطن)[^.]{0,60}(بموافقة|موافقة كتابية)/,
-    ar: 'قيد على التنازل عن العقد', en: 'Restriction on assignment',
-    why_ar: 'الالتزام بموافقة كتابية مسبقة قد يعطّل صفقات مستقبلية إذا رفض الطرف الآخر الموافقة دون سبب.',
-    why_en: 'A prior written-consent requirement can block future deals if the other side withholds consent.',
-    q_ar: ['هل الموافقة يجب ألا تُحجب دون سبب معقول؟', 'ما الاستثناءات (الشركات الشقيقة مثلًا)؟'],
-    q_en: ['Should consent be non-unreasonably withheld?', 'What carve-outs apply (e.g. affiliates)?'] },
-];
-
-const SEV_ORDER = { high: 0, medium: 1, low: 2 };
-
-function splitClauses(text) {
-  const t = String(text || '').replace(/\r/g, '');
-  const byArticle = t.split(/(?=^\s*(?:المادة|البند|الماده)\s)/m).map((s) => s.trim()).filter(Boolean);
-  let parts = byArticle.length > 1 ? byArticle : t.split(/\n{2,}/).map((s) => s.trim()).filter(Boolean);
-  if (parts.length < 3) parts = t.split(/(?<=[.؟!])\s+/).map((s) => s.trim()).filter((s) => s.length > 40);
-  return parts.slice(0, 80).map((p, i) => {
-    const head = p.match(/^(?:المادة|البند|الماده)\s*([^\n—:-]{1,40})/);
-    const title = head ? head[1].trim() : null;
-    return { i: i + 1, title, text: p.replace(/\s+/g, ' ').slice(0, 1200) };
-  });
-}
-
-export function detectRisks(text, lang = 'ar') {
-  const clauses = splitClauses(text);
-  const joined = clauses.map((c) => c.text).join('\n');
-  const flags = [];
-  for (const r of RULES) {
-    if (r.negate) {
-      if (!r.re.test(joined)) {
-        flags.push({ rule: r.id, severity: r.sev, title: lang === 'en' ? r.en : r.ar, reason: lang === 'en' ? r.why_en : r.why_ar, questions: lang === 'en' ? r.q_en : r.q_ar, clause: null });
-      }
-      continue;
-    }
-    for (const c of clauses) {
-      if (r.re.test(c.text)) {
-        flags.push({ rule: r.id, severity: r.sev, title: lang === 'en' ? r.en : r.ar, reason: lang === 'en' ? r.why_en : r.why_ar, questions: lang === 'en' ? r.q_en : r.q_ar, clause: c });
-        break;
-      }
-    }
-  }
-  flags.sort((a, b) => SEV_ORDER[a.severity] - SEV_ORDER[b.severity]);
-  return { clauses, flags };
-}
-
-export function extractEntities(text) {
-  const t = String(text || '');
-  const dates = [...t.matchAll(/\b\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}\b/g)].map((m) => m[0]);
-  const arDates = [...t.matchAll(/(\d{1,2})\s+(يناير|فبراير|مارس|أبريل|ابريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|نوفمبر|ديسمبر)\s+(\d{4})/g)].map((m) => m[0]);
-  const amounts = [...t.matchAll(/(\d[\d.,٫]*)\s*(جنيه|ج\.م|دولار|ريال|درهم|يورو)/g)].map((m) => m[0]);
-  const percents = [...t.matchAll(/(\d+(?:[.,]\d+)?)\s*٪|(\d+(?:[.,]\d+)?)\s*%/g)].map((m) => m[0]);
-  const emails = [...t.matchAll(/[\w.+-]+@[\w-]+\.[\w.]+/g)].map((m) => m[0]);
-  const phones = [...t.matchAll(/(?:\+?20|0)?1[0125]\d{8}/g)].map((m) => m[0]);
-  const ids = [...t.matchAll(/\b\d{14}\b/g)].map((m) => m[0]);
-  const parties = [...t.matchAll(/(?:بين|الطرف الأول|الطرف الثاني)[^.\n]{0,90}/g)].map((m) => m[0].trim()).slice(0, 6);
-  return {
-    dates: [...new Set([...dates, ...arDates])].slice(0, 12),
-    amounts: [...new Set(amounts)].slice(0, 12),
-    percents: [...new Set(percents)].slice(0, 8),
-    emails: [...new Set(emails)].slice(0, 6),
-    phones: [...new Set(phones)].slice(0, 6),
-    national_ids: [...new Set(ids)].slice(0, 4),
-    parties: [...new Set(parties)].slice(0, 4),
-  };
-}
-
-function summarizeExtractive(text, lang = 'ar') {
-  const sentences = String(text || '')
-    .replace(/\s+/g, ' ')
-    .split(/(?<=[.؟!])\s+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 45);
-  if (!sentences.length) return { text: '', method: 'none' };
-  const freq = new Map();
-  for (const s of sentences) for (const t of tokens(s)) freq.set(t, (freq.get(t) || 0) + 1);
-  const scored = sentences.map((s, i) => {
-    const tk = tokens(s);
-    let sc = 0;
-    for (const t of tk) sc += freq.get(t) || 0;
-    sc = sc / Math.sqrt(tk.length || 1);
-    if (i < 3) sc *= 1.15;
-    return { s, i, sc };
-  });
-  const top = scored.sort((a, b) => b.sc - a.sc).slice(0, 5).sort((a, b) => a.i - b.i);
-  return { text: top.map((x) => x.s).join(' '), method: 'extractive' };
-}
-
-/* ---------------------------------------------------------------- AI helpers */
-
-function readAiText(res) {
-  if (!res) return null;
-  if (typeof res === 'string') return res;
-  if (typeof res.response === 'string' && res.response.trim()) return res.response;
-  const choice = res.choices && res.choices[0];
-  if (choice && choice.message && typeof choice.message.content === 'string' && choice.message.content.trim()) return choice.message.content;
-  if (res.result) return readAiText(res.result);
-  return null;
-}
-async function aiText(env, messages, maxTokens = 700) {
-  if (!env || !env.AI || typeof env.AI.run !== 'function') return { text: null, error: 'no-binding', model: null };
-  const errors = [];
-  for (const model of [MODEL, FALLBACK_MODEL]) {
-    try {
-      const res = await env.AI.run(model, { messages, max_tokens: maxTokens, temperature: 0.15 });
-      const out = readAiText(res);
-      if (out && out.trim()) return { text: out.trim().replace(/^["'«»\s]+|["'«»\s]+$/g, ''), error: null, model };
-      errors.push(model + ':empty');
-    } catch (e) {
-      errors.push(model + ':' + String((e && e.message) || e).slice(0, 120));
-    }
-  }
-  return { text: null, error: errors.join(' | ').slice(0, 240), model: null };
-}
-
-function sourceBlock(cites, lang) {
-  return cites
-    .map((c, i) => {
-      const title = lang === 'en' ? c.title_en : c.title_ar;
-      const ref = lang === 'en' ? c.ref_en : c.ref_ar;
-      return `[${i + 1}] ${title} — ${ref} — المادة ${c.article}${c.article_note ? ' ' + c.article_note : ''} (صفحة ${c.page})\n${c.text}`;
-    })
-    .join('\n\n');
-}
-
-const GLOSSARY = {
-  'labour': 'عمل', 'labor': 'عمل', 'employment': 'عمل', 'employee': 'عامل', 'worker': 'عامل', 'employer': 'صاحب العمل',
-  'notice': 'إخطار', 'termination': 'إنهاء', 'terminate': 'إنهاء', 'probation': 'تجربة', 'salary': 'أجر', 'wage': 'أجر',
-  'leave': 'أجازة', 'vacation': 'أجازة', 'overtime': 'ساعات عمل إضافية', 'contract': 'عقد', 'lease': 'إيجار', 'rent': 'إيجار',
-  'tenant': 'مستأجر', 'landlord': 'مؤجر', 'premises': 'عین مؤجرة', 'penalty': 'شرط جزائي', 'penal': 'عقوبات',
-  'crime': 'جريمة', 'criminal': 'جناية', 'prison': 'حبس', 'fine': 'غرامة', 'fraud': 'غش', 'consumer': 'مستهلك',
-  'constitution': 'دستور', 'rights': 'حقوق', 'liberty': 'حرية', 'court': 'محكمة', 'evidence': 'إثبات',
-  'insurance': 'تأمينات', 'pension': 'معاش', 'investment': 'استثمار', 'company': 'شركة', 'arbitration': 'تحكيم',
-  'confidentiality': 'سرية', 'liability': 'مسؤولية', 'damages': 'تعويض', 'construction': 'بناء', 'building': 'بناء',
-  'annual': 'سنوية', 'maternity': 'وضع', 'working hours': 'ساعات العمل', 'minimum wage': 'الحد الأدنى للأجر',
-  'age': 'سن', 'child': 'طفل', 'children': 'أطفال', 'juvenile': 'حدث', 'minor': 'قاصر', 'hours': 'ساعات',
-  'sick': 'مرضية', 'resignation': 'استقالة', 'severance': 'مكافأة نهاية الخدمة', 'deposit': 'تأمين',
-  'eviction': 'إخلاء', 'increase': 'زيادة', 'imprisonment': 'حبس', 'theft': 'سرقة', 'assault': 'ضرب',
-  'advertising': 'إعلان', 'warranty': 'ضمان', 'refund': 'استرداد', 'shareholder': 'مساهم', 'dividend': 'أرباح',
-  'jurisdiction': 'اختصاص', 'witness': 'شاهد', 'equality': 'مساواة', 'privacy': 'خصوصية', 'discrimination': 'تمييز',
-  'maternity leave': 'إجازة وضع', 'annual leave': 'إجازة سنوية', 'working': 'عمل',
-  'termination of contract': 'إنهاء العقد', 'fixed term': 'محدد المدة',
-
-};
-function bridgeQuery(q) {
-  const words = q.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
-  const mapped = [];
-  for (const w of words) if (GLOSSARY[w]) mapped.push(GLOSSARY[w]);
-  return mapped.join(' ');
-}
-
-export async function ask(env, question, lang = 'ar') {
-  const q = String(question || '').trim();
-  if (q.length < 3) return { mode: 'empty', answer: '', citations: [] };
-  let searchQ = q;
-  if (lang === 'en') {
-    const tr = await aiText(env, [
-      { role: 'system', content: 'Translate the user question into formal Arabic legal terminology. Output only the Arabic translation, no explanation, no transliteration.' },
-      { role: 'user', content: q },
-    ], 160);
-    const bridge = tr.text && /[\u0600-\u06FF]/.test(tr.text) ? tr.text.replace(/[\n"«»]/g, ' ').slice(0, 300) : bridgeQuery(q);
-    searchQ = `${q} ${bridge}`;
-  }
-  const found = search(searchQ, { limit: 6 });
-  const top = found.results.slice(0, 4);
-  const best = found.results[0];
-  if (!best || best.score < 1.15) {
-    return {
-      mode: 'no-source',
-      answer: lang === 'en'
-        ? 'The bundled corpus does not contain a provision that answers this question. LegalMind answers only from the sources it carries, so it will not guess.'
-        : 'لا يوجد نص في المجموعة المضمّنة يجيب عن هذا السؤال. المساعد يجيب من المصادر المتاحة فقط، ولا يخمّن.',
-      citations: found.results.slice(0, 3),
-      retrieved: found.results.length,
-    };
-  }
-  const cites = top;
-  const sys = lang === 'en'
-    ? 'You are a legal research assistant for Egyptian law. Answer ONLY from the numbered sources provided. Cite every statement with the source number in square brackets, like [1]. If the sources do not cover part of the question, say so plainly. Never invent an article number, a document or a page. Reply in English, in 3 to 6 short sentences, with no headings and no legal-advice disclaimers.'
-    : 'أنت مساعد بحث قانوني في القانون المصري. أجب من المصادر المرقّمة المرفقة فقط. ضع رقم المصدر بين قوسين مربعين بعد كل جملة، مثل [1]. إذا لم تغطِّ المصادر جزءًا من السؤال فقل ذلك بصراحة. لا تخترع رقم مادة ولا مستندًا ولا صفحة. أجب بالعربية في ثلاثة إلى ست جمل قصيرة، دون عناوين ودون تنبيهات عامة.';
-  const user = `${lang === 'en' ? 'Question' : 'السؤال'}: ${q}\n\n${lang === 'en' ? 'Sources' : 'المصادر'}:\n${sourceBlock(cites, lang)}`;
-  const ai = await aiText(env, [{ role: 'system', content: sys }, { role: 'user', content: user }], 620);
-  if (ai.text && /\[\d+\]/.test(ai.text)) {
-    return { mode: 'ai', model: ai.model || MODEL, answer: ai.text, citations: cites, retrieved: found.results.length };
-  }
-  const aiError = ai.text ? 'uncited' : ai.error;
-  // deterministic extractive fallback - always cites what it used
-  const lead = lang === 'en'
-    ? 'Retrieved directly from the source text (no language model was used for this answer):'
-    : 'الإجابة مستخرجة من نص المصادر مباشرة (لم يُستخدم نموذج لغوي في هذه الإجابة):';
-  const body = cites.slice(0, 2).map((c, i) => `[${i + 1}] ${c.text}`).join('\n\n');
-  const close = lang === 'en'
-    ? `Source: ${cites[0].title_en}, Article ${cites[0].article}, page ${cites[0].page}.`
-    : `المصدر: ${cites[0].title_ar}، المادة ${cites[0].article}، صفحة ${cites[0].page}.`;
-  return { mode: 'extractive', answer: `${lead}\n\n${body}\n\n${close}`, citations: cites, retrieved: found.results.length, ai_error: aiError };
-}
-
-export async function analyze(env, text, lang = 'ar') {
-  const t = String(text || '').trim();
-  if (t.length < 80) return { error: 'text-too-short' };
-  const started = Date.now();
-  const { clauses, flags } = detectRisks(t, lang);
-  const entities = extractEntities(t);
-  let summary = '';
-  let summaryMode = 'extractive';
-  if (t.length < 9000) {
-    const ai = await aiText(env, [
-      { role: 'system', content: lang === 'en' ? 'Summarise the legal document in 3-5 sentences of plain English. Describe the parties, the main obligations, the money and the term. Do not give advice and do not add facts that are not in the text.' : 'لخّص المستند القانوني في ثلاث إلى خمس جمل عربية واضحة. اذكر الأطراف والالتزامات الأساسية والمبالغ والمدة. لا تقدم نصيحة قانونية ولا تضف معلومات غير موجودة في النص.' },
-      { role: 'user', content: t.slice(0, 8000) },
-    ], 420);
-    if (ai.text) { summary = ai.text; summaryMode = 'ai'; }
-  }
-  if (!summary) {
-    const ex = summarizeExtractive(t, lang);
-    summary = ex.text;
-    summaryMode = 'extractive';
-  }
-  const counts = { high: 0, medium: 0, low: 0 };
-  for (const f of flags) counts[f.severity] += 1;
-  return {
-    summary, summary_mode: summaryMode,
-    clauses: clauses.length,
-    flags, counts, entities,
-    stats: {
-      chars: t.length,
-      words: t.split(/\s+/).filter(Boolean).length,
-      pages: Math.max(1, Math.ceil(t.length / 1800)),
-      ms: Date.now() - started,
-    },
-  };
-}
-
-/* ---------------------------------------------------------------- router */
-
-const json = (data, status = 200, extra = {}) =>
-  new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extra } });
-
+/* ------------------------------------------------------------------ router */
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
+    const method = request.method;
+    const body = async () => { try { return await request.json(); } catch (e) { return {}; } };
+
     try {
       if (path === '/api/health') {
-        return json({ ok: true, model: MODEL, ai_binding: !!(env && env.AI), articles: corpus.articles.length, docs: corpus.docs.length });
+        return json({ ok: true, db: !!env.DB, ai: !!env.AI, articles: meta().totals.articles, docs: meta().totals.docs });
       }
       if (path === '/api/meta') return json(meta());
+      if (path === '/api/template') {
+        const t = templateText(url.searchParams.get('id'));
+        return t ? json(t) : json({ error: 'not-found' }, 404);
+      }
+
+      /* ---- auth ---- */
+      if (path === '/api/auth/signup' && method === 'POST') {
+        const { email, password, name } = await body();
+        if (!validEmail(email)) return json({ error: 'invalid-email' }, 400);
+        if (String(password || '').length < 8) return json({ error: 'weak-password' }, 400);
+        if (!String(name || '').trim()) return json({ error: 'missing-name' }, 400);
+        const norm = String(email).trim().toLowerCase();
+        const existing = await env.DB.prepare('SELECT id FROM users WHERE email = ?').bind(norm).first();
+        if (existing) return json({ error: 'email-taken' }, 409);
+        const user = { id: uid('usr'), email: norm, name: String(name).trim().slice(0, 80), role: 'lawyer' };
+        await env.DB.prepare('INSERT INTO users (id, email, name, role, password_hash, created_at) VALUES (?,?,?,?,?,?)')
+          .bind(user.id, user.email, user.name, user.role, await hashPassword(String(password)), now()).run();
+        const token = await startSession(env, user, request);
+        return json({ user: publicUser(user) }, 201, { 'set-cookie': sessionCookie(token) });
+      }
+      if (path === '/api/auth/signin' && method === 'POST') {
+        const { email, password } = await body();
+        const norm = String(email || '').trim().toLowerCase();
+        const row = await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(norm).first();
+        if (!row || !(await verifyPassword(String(password || ''), row.password_hash))) {
+          return json({ error: 'bad-credentials' }, 401);
+        }
+        await env.DB.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(now(), row.id).run();
+        const token = await startSession(env, row, request);
+        return json({ user: publicUser(row) }, 200, { 'set-cookie': sessionCookie(token) });
+      }
+      if (path === '/api/auth/signout' && method === 'POST') {
+        const token = readCookie(request, SESSION_COOKIE);
+        if (token) await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(await sha256(token)).run();
+        return json({ ok: true }, 200, { 'set-cookie': clearCookie() });
+      }
+
+      /* ---- static assets are served before any session check ---- */
+      if (!path.startsWith('/api/')) {
+        if (env && env.ASSETS) return env.ASSETS.fetch(request);
+        return new Response('Not found', { status: 404 });
+      }
+
+      /* ---- everything below needs a session ---- */
+      const user = await currentUser(request, env);
+      if (!user) return json({ error: 'unauthorized' }, 401);
+
+      if (path === '/api/me') return json({ user: publicUser(user) });
+      if (path === '/api/me' && method === 'DELETE') {
+        const admins = await env.DB.prepare("SELECT count(*) AS n FROM users WHERE role = 'admin'").first();
+        if (user.role === 'admin' && ((admins && admins.n) || 0) <= 1) return json({ error: 'last-admin' }, 409);
+        for (const table of ['findings', 'analyses', 'documents', 'tasks', 'cases', 'clients', 'searches', 'sessions']) {
+          await env.DB.prepare('DELETE FROM ' + table + ' WHERE user_id = ?').bind(user.id).run();
+        }
+        await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id).run();
+        return json({ deleted: true }, 200, { 'set-cookie': clearCookie() });
+      }
+      if (path === '/api/workspace') return json(await workspace(env, user));
+      if (path === '/api/analytics') return json(await analytics(env, user));
+
+      if (path === '/api/clients' && method === 'POST') {
+        const b = await body();
+        if (!String(b.name || '').trim()) return json({ error: 'missing-name' }, 400);
+        const row = { id: uid('cli'), name: String(b.name).trim().slice(0, 120), email: (b.email || '').slice(0, 160), phone: (b.phone || '').slice(0, 40), notes: (b.notes || '').slice(0, 2000) };
+        await env.DB.prepare('INSERT INTO clients (id, user_id, name, email, phone, notes, created_at) VALUES (?,?,?,?,?,?,?)')
+          .bind(row.id, user.id, row.name, row.email, row.phone, row.notes, now()).run();
+        return json({ client: { ...row, user_id: user.id } }, 201);
+      }
+      if (path.startsWith('/api/clients/')) {
+        const id = path.split('/')[3];
+        if (method === 'DELETE') {
+          const res = await env.DB.prepare('DELETE FROM clients WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+          if (!changed(res)) return json({ error: 'not-found' }, 404);
+          return json({ ok: true });
+        }
+        if (method === 'PATCH') {
+          const b = await body();
+          const res = await env.DB.prepare('UPDATE clients SET name = COALESCE(?, name), email = COALESCE(?, email), phone = COALESCE(?, phone), notes = COALESCE(?, notes) WHERE id = ? AND user_id = ?')
+            .bind(b.name ?? null, b.email ?? null, b.phone ?? null, b.notes ?? null, id, user.id).run();
+          if (!changed(res)) return json({ error: 'not-found' }, 404);
+          return json({ ok: true });
+        }
+      }
+
+      if (path === '/api/cases' && method === 'POST') {
+        const b = await body();
+        if (!String(b.title || '').trim()) return json({ error: 'missing-title' }, 400);
+        const row = { id: uid('case'), title: String(b.title).trim().slice(0, 200), client_id: b.client_id || null, status: ['open', 'active', 'closed'].includes(b.status) ? b.status : 'open', matter: (b.matter || '').slice(0, 80), due_at: b.due_at || null, notes: (b.notes || '').slice(0, 4000) };
+        await env.DB.prepare('INSERT INTO cases (id, user_id, client_id, title, status, matter, opened_at, due_at, notes) VALUES (?,?,?,?,?,?,?,?,?)')
+          .bind(row.id, user.id, row.client_id, row.title, row.status, row.matter, now().slice(0, 10), row.due_at, row.notes).run();
+        return json({ case: { ...row, opened_at: now().slice(0, 10) } }, 201);
+      }
+      if (path.startsWith('/api/cases/')) {
+        const parts = path.split('/');
+        const id = parts[3];
+        if (parts[4] === 'tasks' && method === 'POST') {
+          const b = await body();
+          if (!String(b.title || '').trim()) return json({ error: 'missing-title' }, 400);
+          const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          if (!owned) return json({ error: 'not-found' }, 404);
+          const row = { id: uid('task'), title: String(b.title).trim().slice(0, 200), due_at: b.due_at || null };
+          await env.DB.prepare('INSERT INTO tasks (id, user_id, case_id, title, done, due_at, created_at) VALUES (?,?,?,?,0,?,?)')
+            .bind(row.id, user.id, id, row.title, row.due_at, now()).run();
+          return json({ task: { ...row, case_id: id, done: 0 } }, 201);
+        }
+        if (method === 'DELETE') {
+          const res = await env.DB.prepare('DELETE FROM cases WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+          if (!changed(res)) return json({ error: 'not-found' }, 404);
+          await env.DB.prepare('DELETE FROM tasks WHERE case_id = ? AND user_id = ?').bind(id, user.id).run();
+          return json({ ok: true });
+        }
+        if (method === 'PATCH') {
+          const b = await body();
+          if (b.client_id) {
+            const ownedClient = await env.DB.prepare('SELECT id FROM clients WHERE id = ? AND user_id = ?').bind(b.client_id, user.id).first();
+            if (!ownedClient) return json({ error: 'not-found' }, 404);
+          }
+          const res = await env.DB.prepare('UPDATE cases SET title = COALESCE(?, title), status = COALESCE(?, status), due_at = COALESCE(?, due_at), client_id = COALESCE(?, client_id), notes = COALESCE(?, notes) WHERE id = ? AND user_id = ?')
+            .bind(b.title ?? null, b.status ?? null, b.due_at ?? null, b.client_id ?? null, b.notes ?? null, id, user.id).run();
+          if (!changed(res)) return json({ error: 'not-found' }, 404);
+          return json({ ok: true });
+        }
+      }
+
+      if (path.startsWith('/api/tasks/')) {
+        const id = path.split('/')[3];
+        if (method === 'PATCH') {
+          const b = await body();
+          const res = await env.DB.prepare('UPDATE tasks SET done = COALESCE(?, done), title = COALESCE(?, title) WHERE id = ? AND user_id = ?')
+            .bind(b.done === undefined ? null : (b.done ? 1 : 0), b.title ?? null, id, user.id).run();
+          if (!changed(res)) return json({ error: 'not-found' }, 404);
+          return json({ ok: true });
+        }
+        if (method === 'DELETE') {
+          const res = await env.DB.prepare('DELETE FROM tasks WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+          if (!changed(res)) return json({ error: 'not-found' }, 404);
+          return json({ ok: true });
+        }
+      }
+
+      /* ---- documents + analysis ---- */
+      if (path === '/api/documents' && method === 'POST') {
+        const b = await body();
+        const text = String(b.text || '');
+        if (text.trim().length < 80) return json({ error: 'text-too-short' }, 400);
+        if (text.length > 120000) return json({ error: 'text-too-long' }, 413);
+        let caseId = b.case_id || null;
+        if (caseId) {
+          const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').bind(caseId, user.id).first();
+          if (!owned) caseId = null;
+        }
+        const result = await analyze(env, text, b.lang === 'en' ? 'en' : 'ar');
+        const docId = uid('doc');
+        const analysisId = uid('ana');
+        await env.DB.prepare('INSERT INTO documents (id, user_id, case_id, name, mime, chars, text, created_at) VALUES (?,?,?,?,?,?,?,?)')
+          .bind(docId, user.id, caseId, String(b.name || 'document').slice(0, 160), String(b.mime || '').slice(0, 80), text.length, text.slice(0, 100000), now()).run();
+        await env.DB.prepare('INSERT INTO analyses (id, user_id, document_id, summary, summary_mode, clauses, high, medium, low, entities, stats, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+          .bind(analysisId, user.id, docId, result.summary, result.summary_mode, result.clauses, result.counts.high, result.counts.medium, result.counts.low, JSON.stringify(result.entities), JSON.stringify(result.stats), now()).run();
+        for (const f of result.flags) {
+          await env.DB.prepare('INSERT INTO findings (id, user_id, analysis_id, rule, severity, title, reason, questions, clause_index, clause_text) VALUES (?,?,?,?,?,?,?,?,?,?)')
+            .bind(uid('fnd'), user.id, analysisId, f.rule, f.severity, f.title, f.reason, JSON.stringify(f.questions || []), f.clause ? f.clause.i : null, f.clause ? f.clause.text.slice(0, 1200) : null).run();
+        }
+        return json({ document: { id: docId, name: b.name || 'document', chars: text.length, case_id: caseId }, analysis: { id: analysisId, ...result } }, 201);
+      }
+      if (path.startsWith('/api/documents/')) {
+        const id = path.split('/')[3];
+        if (method === 'PATCH') {
+          const b = await body();
+          let caseId = b.case_id || null;
+          if (caseId) {
+            const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').bind(caseId, user.id).first();
+            if (!owned) return json({ error: 'not-found' }, 404);
+          }
+          const res = await env.DB.prepare('UPDATE documents SET case_id = ?, name = COALESCE(?, name) WHERE id = ? AND user_id = ?')
+            .bind(caseId, b.name ?? null, id, user.id).run();
+          if (!changed(res)) return json({ error: 'not-found' }, 404);
+          return json({ ok: true });
+        }
+        if (method === 'GET') {
+          const doc = await env.DB.prepare('SELECT id, case_id, name, mime, chars, text, created_at FROM documents WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          if (!doc) return json({ error: 'not-found' }, 404);
+          const ana = await env.DB.prepare('SELECT * FROM analyses WHERE document_id = ? AND user_id = ? ORDER BY created_at DESC').bind(id, user.id).first();
+          const findings = ana ? (await env.DB.prepare('SELECT * FROM findings WHERE analysis_id = ? AND user_id = ?').bind(ana.id, user.id).all()).results : [];
+          return json({ document: doc, analysis: ana, findings });
+        }
+        if (method === 'DELETE') {
+          const ana = await env.DB.prepare('SELECT id FROM analyses WHERE document_id = ? AND user_id = ?').bind(id, user.id).all();
+          for (const a of ana.results || []) {
+            await env.DB.prepare('DELETE FROM findings WHERE analysis_id = ? AND user_id = ?').bind(a.id, user.id).run();
+          }
+          await env.DB.prepare('DELETE FROM analyses WHERE document_id = ? AND user_id = ?').bind(id, user.id).run();
+          await env.DB.prepare('DELETE FROM documents WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+          return json({ ok: true });
+        }
+      }
+
+      /* ---- corpus search + ask + search log ---- */
       if (path === '/api/search') {
-        const q = url.searchParams.get('q') || '';
-        return json(search(q, {
+        return json(search(url.searchParams.get('q') || '', {
           category: url.searchParams.get('category') || 'all',
           doc: url.searchParams.get('doc') || 'all',
           limit: url.searchParams.get('limit') || '12',
           offset: url.searchParams.get('offset') || '0',
         }));
       }
-      if (path === '/api/template') {
-        const t = templateText(url.searchParams.get('id'));
-        return t ? json(t) : json({ error: 'not-found' }, 404);
+      if (path === '/api/searches' && method === 'POST') {
+        const b = await body();
+        const q = String(b.q || '').trim().slice(0, 300);
+        if (q) await env.DB.prepare('INSERT INTO searches (id, user_id, q, results, created_at) VALUES (?,?,?,?,?)')
+          .bind(uid('sch'), user.id, q, parseInt(b.results || 0, 10) || 0, now()).run();
+        return json({ ok: true });
       }
-      if (path === '/api/ask' && request.method === 'POST') {
-        const body = await request.json().catch(() => ({}));
-        if (!body.question || String(body.question).length > 800) return json({ error: 'bad-question' }, 400);
-        return json(await ask(env, body.question, body.lang === 'en' ? 'en' : 'ar'));
+      if (path === '/api/ask' && method === 'POST') {
+        const b = await body();
+        if (!b.question || String(b.question).length > 800) return json({ error: 'bad-question' }, 400);
+        const answer = await ask(env, b.question, b.lang === 'en' ? 'en' : 'ar');
+        await env.DB.prepare('INSERT INTO searches (id, user_id, q, results, created_at) VALUES (?,?,?,?,?)')
+          .bind(uid('sch'), user.id, String(b.question).slice(0, 300), (answer.citations || []).length, now()).run();
+        return json(answer);
       }
-      if (path === '/api/analyze' && request.method === 'POST') {
-        const body = await request.json().catch(() => ({}));
-        if (!body.text || String(body.text).length > 60000) return json({ error: 'bad-text' }, 400);
-        return json(await analyze(env, body.text, body.lang === 'en' ? 'en' : 'ar'));
+
+      /* ---- admin ---- */
+      if (path === '/api/admin/users' && method === 'GET') {
+        if (user.role !== 'admin') return json({ error: 'forbidden' }, 403);
+        const rows = await env.DB.prepare('SELECT id, email, name, role, created_at, last_login_at FROM users ORDER BY created_at ASC').all();
+        return json({ users: rows.results || [] });
       }
+      if (path.startsWith('/api/admin/users/') && method === 'PATCH') {
+        if (user.role !== 'admin') return json({ error: 'forbidden' }, 403);
+        const id = path.split('/')[4];
+        const b = await body();
+        if (!['admin', 'lawyer', 'researcher'].includes(b.role)) return json({ error: 'bad-role' }, 400);
+        await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(b.role, id).run();
+        return json({ ok: true });
+      }
+
       if (path.startsWith('/api/')) return json({ error: 'not-found' }, 404);
     } catch (e) {
-      return json({ error: 'server', message: String(e && e.message ? e.message : e) }, 500);
+      return json({ error: 'server', message: String((e && e.message) || e).slice(0, 300) }, 500);
     }
     if (env && env.ASSETS) return env.ASSETS.fetch(request);
     return new Response('Not found', { status: 404 });
