@@ -259,7 +259,9 @@ export function splitClauses(text) {
   return parts.slice(0, 80).map((p, i) => {
     const head = p.match(/^(?:المادة|البند|الماده)\s*([^\n—:-]{1,40})/);
     const title = head ? head[1].trim() : null;
-    return { i: i + 1, title, text: p.replace(/\s+/g, ' ').slice(0, 1200) };
+    const numMatch = p.match(/^(?:المادة|البند|الماده)\s*([^\s:—\-]{1,14})/);
+    const label = numMatch ? numMatch[1].replace(/[:：]$/, '') : null;
+    return { i: i + 1, title, label, text: p.replace(/\s+/g, ' ').slice(0, 1200) };
   });
 }
 
@@ -307,6 +309,89 @@ export function extractEntities(text) {
 }
 
 /* key contract fields, each tied to the clause it came from */
+function lcsDiff(a, b) {
+  const n = a.length, m = b.length;
+  if (n * m > 40000) return { added: b.slice(0, 60), removed: a.slice(0, 60) };
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const added = [], removed = [];
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) { i += 1; j += 1; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { removed.push(a[i]); i += 1; }
+    else { added.push(b[j]); j += 1; }
+  }
+  while (i < n) { removed.push(a[i]); i += 1; }
+  while (j < m) { added.push(b[j]); j += 1; }
+  return { added, removed };
+}
+
+export function diffDocuments(oldText, newText) {
+  const A = splitClauses(oldText);
+  const B = splitClauses(newText);
+  const TA = A.map((c) => new Set(tokens(c.text)));
+  const TB = B.map((c) => new Set(tokens(c.text)));
+  const cov = (i, j) => {
+    const a = TA[i], b = TB[j];
+    if (!a.size || !b.size) return 0;
+    let hit = 0;
+    for (const t of b) if (a.has(t)) hit += 1;
+    return hit / Math.min(a.size, b.size);
+  };
+  const n = A.length, m = B.length;
+  const dp = Array.from({ length: n + 1 }, () => new Float32Array(m + 1));
+  for (let i = 1; i <= n; i += 1) dp[i][0] = dp[i - 1][0] - 0.45;
+  for (let j = 1; j <= m; j += 1) dp[0][j] = dp[0][j - 1] - 0.45;
+  for (let i = 1; i <= n; i += 1) {
+    for (let j = 1; j <= m; j += 1) {
+      const c = cov(i - 1, j - 1);
+      const diag = dp[i - 1][j - 1] + (c >= 0.25 ? c : -0.6);
+      dp[i][j] = Math.max(diag, dp[i - 1][j] - 0.45, dp[i][j - 1] - 0.45);
+    }
+  }
+  const rows = [];
+  let i = n, j = m;
+  while (i > 0 || j > 0) {
+    if (i > 0 && j > 0) {
+      const c = cov(i - 1, j - 1);
+      const diag = dp[i - 1][j - 1] + (c >= 0.25 ? c : -0.6);
+      if (Math.abs(dp[i][j] - diag) < 1e-6 && c >= 0.25) {
+        const a = A[i - 1], b = B[j - 1];
+        if (norm(a.text) === norm(b.text)) {
+          rows.push({ status: 'same', clause_index: a.i, other_clause_index: b.i, label: a.label, other_label: b.label, text: a.text.slice(0, 500), other_text: b.text.slice(0, 500), added: [], removed: [] });
+        } else {
+          const d = lcsDiff(tokens(a.text), tokens(b.text));
+          rows.push({ status: 'changed', clause_index: a.i, other_clause_index: b.i, label: a.label, other_label: b.label, text: a.text.slice(0, 500), other_text: b.text.slice(0, 500), added: d.added.slice(0, 25), removed: d.removed.slice(0, 25) });
+        }
+        i -= 1; j -= 1;
+        continue;
+      }
+    }
+    if (i > 0 && (j === 0 || dp[i][j] === dp[i - 1][j] - 0.45 || dp[i - 1][j] >= dp[i][j - 1])) {
+      const a = A[i - 1];
+      rows.push({ status: 'removed', clause_index: a.i, other_clause_index: null, label: a.label, other_label: null, text: a.text.slice(0, 500), other_text: '', added: [], removed: [] });
+      i -= 1;
+    } else {
+      const b = B[j - 1];
+      rows.push({ status: 'added', clause_index: null, other_clause_index: b.i, label: null, other_label: b.label, text: '', other_text: b.text.slice(0, 500), added: [], removed: [] });
+      j -= 1;
+    }
+  }
+  rows.reverse();
+  const counts = { same: 0, changed: 0, added: 0, removed: 0 };
+  for (const r of rows) counts[r.status] += 1;
+  return {
+    method: 'lexical',
+    note_ar: 'مقارنة لفظية بين النسختين: تبين البنود التي أضيفت أو حُذفت أو تغيرت، والكلمات التي زادت أو نقصت داخل البند. ليست حكمًا قانونيًا.',
+    note_en: 'A word-level comparison of the two versions: clauses added, removed or changed, and the words that appeared or disappeared inside a changed clause. Not a legal opinion.',
+    counts, rows,
+  };
+}
+
 export function compareToTemplate(docClauses, tpl) {
   const docs = (docClauses || []).map((c) => ({ i: c.i, text: String(c.text || ''), toks: tokens(c.text) }));
   const used = new Set();

@@ -1,5 +1,5 @@
 // LegalMind AI — Worker: auth, per-account data in D1, corpus retrieval, analysis.
-import { meta, search, ask, analyze, templateText, compareToTemplate, splitClauses } from './legal.js';
+import { meta, search, ask, analyze, templateText, compareToTemplate, splitClauses, diffDocuments } from './legal.js';
 import { hashPassword, verifyPassword, sha256, randomToken, sessionCookie, clearCookie, readCookie, validEmail, SESSION_COOKIE, SESSION_DAYS } from './auth.js';
 import { randomHex, deriveKeyFromPassword, deriveSessionKey, newDek, importDek, aesEncrypt, aesDecrypt, encText, decText } from './auth.js';
 
@@ -445,6 +445,36 @@ async function route(request, env) {
           const ana = await env.DB.prepare('SELECT * FROM analyses WHERE document_id = ? AND user_id = ? ORDER BY created_at DESC').bind(id, user.id).first();
           const findings = ana ? (await env.DB.prepare('SELECT * FROM findings WHERE analysis_id = ? AND user_id = ?').bind(ana.id, user.id).all()).results : [];
           return json({ document: doc, analysis: ana, findings });
+        }
+        if (method === 'POST' && path.endsWith('/diff')) {
+          const b = await body();
+          const otherId = str(b.other_id, 60);
+          if (!otherId || otherId === id) return json({ error: 'bad-request' }, 400);
+          const load = async (docId) => {
+            const row = await env.DB.prepare('SELECT id, name, text, text_enc FROM documents WHERE id = ? AND user_id = ?').bind(docId, user.id).first();
+            if (!row) return null;
+            let t = row.text || '';
+            if (row.text_enc) {
+              const dek = await userDek(user);
+              try { t = dek ? await decText(dek, row.text_enc) : ''; } catch (e) { t = ''; }
+            }
+            return { id: row.id, name: row.name, text: t };
+          };
+          const a = await load(id);
+          const c = await load(otherId);
+          if (!a || !c) return json({ error: 'not-found' }, 404);
+          if (!a.text || !c.text) return json({ error: 'no-text' }, 409);
+          const diff = diffDocuments(a.text, c.text);
+          diff.old_name = a.name;
+          diff.new_name = c.name;
+          const ana = await env.DB.prepare('SELECT id, stats FROM analyses WHERE document_id = ? AND user_id = ? ORDER BY created_at DESC').bind(id, user.id).first();
+          if (ana) {
+            let stats = {};
+            try { stats = JSON.parse(ana.stats || '{}'); } catch (e) { stats = {}; }
+            stats.diff = diff;
+            await env.DB.prepare('UPDATE analyses SET stats = ? WHERE id = ? AND user_id = ?').bind(JSON.stringify(stats), ana.id, user.id).run();
+          }
+          return json({ ok: true, diff });
         }
         if (method === 'POST' && path.endsWith('/compare')) {
           const b = await body();

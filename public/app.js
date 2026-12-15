@@ -699,6 +699,56 @@ function riskCardHtml(f) {
       ${f.questions && f.questions.length ? `<div class="tiny muted" style="margin-top:9px">${t('questions_for_lawyer')}</div><ul>${f.questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
     </div>`;
 }
+const DIFF_LABEL = { same: ['مطابق', 'same', 'chip low'], changed: ['متغير', 'changed', 'chip medium'], added: ['مضاف', 'added', 'chip'], removed: ['محذوف', 'removed', 'chip high'] };
+function diffHtml(d) {
+  if (!d || !d.rows) return '';
+  const word = (w, sign, cls) => `<span class="chip ${cls}" style="font-family:var(--mono)">${sign}${esc(w)}</span>`;
+  const row = (r) => {
+    const [ar, en, cls] = DIFF_LABEL[r.status] || ['', '', 'chip'];
+    const nums = [r.clause_index ? `${r.label ? pick('البند', 'clause') + ' ' + esc(r.label) : pick('بند', 'clause') + ' ' + num(r.clause_index)}` : '', r.other_clause_index ? `${r.other_label ? pick('البند', 'clause') + ' ' + esc(r.other_label) : pick('بند', 'clause') + ' ' + num(r.other_clause_index)}` : ''].filter(Boolean).join(' ← ');
+    return `<div class="field-row">
+      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+        <span class="${cls}">${pick(ar, en)}</span>
+        ${nums ? `<span class="chip">${nums}</span>` : ''}
+      </div>
+      ${r.status === 'same' ? '' : `<div class="tiny muted" style="margin-top:6px">${pick('هذا المستند: ', 'This document: ')}${esc(r.text || '—')}</div>
+      <div class="cmp-box">${pick('النسخة الأخرى: ', 'The other version: ')}${esc(r.other_text || '—')}</div>`}
+      ${(r.removed && r.removed.length) ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">${r.removed.map((w) => word(w, '−', 'high')).join('')}</div>` : ''}
+      ${(r.added && r.added.length) ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:4px">${r.added.map((w) => word(w, '+', 'low')).join('')}</div>` : ''}
+    </div>`;
+  };
+  return `<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <span class="chip low">${pick('مطابق', 'same')} ${num(d.counts.same)}</span>
+      <span class="chip medium">${pick('متغير', 'changed')} ${num(d.counts.changed)}</span>
+      <span class="chip">${pick('مضاف', 'added')} ${num(d.counts.added)}</span>
+      <span class="chip high">${pick('محذوف', 'removed')} ${num(d.counts.removed)}</span>
+    </div>
+    ${d.rows.map(row).join('')}
+    <div class="tiny muted" style="margin-top:10px">${esc(pick(d.note_ar, d.note_en))}</div>`;
+}
+function wireDiffPanel(analysis) {
+  const card = document.getElementById('diffCard');
+  if (!card) return;
+  const out = document.getElementById('diffOut');
+  const stats = typeof analysis.stats === 'string' ? JSON.parse(analysis.stats || '{}') : (analysis.stats || {});
+  if (stats.diff && out) out.innerHTML = diffHtml(stats.diff);
+  const btn = document.getElementById('runDiff');
+  const picker = document.getElementById('diffPick');
+  if (!btn || !picker) return;
+  btn.addEventListener('click', async () => {
+    if (!picker.value) { toast(pick('اختر النسخة الأخرى أولًا', 'Choose the other version first')); return; }
+    btn.disabled = true;
+    out.innerHTML = `<div class="tiny muted">${pick('جارٍ المقارنة…', 'Comparing…')}</div>`;
+    try {
+      const r = await api('/api/documents/' + analysis.document_id + '/diff', { method: 'POST', body: { other_id: picker.value } });
+      out.innerHTML = diffHtml(r.diff);
+    } catch (e) {
+      out.innerHTML = `<div class="tiny muted">${pick('تعذرت المقارنة.', 'Could not compare.')}</div>`;
+    }
+    btn.disabled = false;
+  });
+}
+
 const CMP_LABEL = { present: ['موجود', 'present', 'chip low'], altered: ['مختلف', 'different', 'chip medium'], missing: ['غير موجود', 'missing', 'chip high'] };
 function compareHtml(cmp) {
   if (!cmp || !cmp.rows) return '';
@@ -863,6 +913,17 @@ function analysisHtml(analysis, findings, name) {
           ${!(ents.parties || []).length && !(ents.dates || []).length && !(ents.amounts || []).length ? `<div class="tiny muted">${pick('لم يتم العثور على بيانات قابلة للاستخراج.', 'No extractable data found.')}</div>` : ''}
         </div>
       </div>
+      <div class="card" id="diffCard">
+        <div class="card-head"><h2>${pick('مقارنة بنسخة أخرى', 'Compare with another version')}</h2>
+          <div class="hint">${pick('اختر مستندًا آخر من حسابك لمعرفة ما تغير بين النسختين.', 'Pick another document in your account to see what changed between the two versions.')}</div></div>
+        <div class="card-pad stack" style="gap:12px">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <select class="select" id="diffPick" style="width:auto"><option value="">${pick('اختر النسخة الأخرى', 'Choose the other version')}</option>${((WS && WS.documents) || []).filter((d) => d.id !== analysis.document_id).map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select>
+            <button class="btn primary sm" id="runDiff">${pick('قارن النسختين', 'Compare versions')}</button>
+          </div>
+          <div id="diffOut"></div>
+        </div>
+      </div>
     </div>`;
 }
 
@@ -910,6 +971,7 @@ async function renderDocuments() {
   if (LAST_DOC_RESULT) { const el = document.getElementById('docResult'); if (el) el.innerHTML = LAST_DOC_RESULT; }
   if (LAST_ANALYSIS && document.getElementById('fieldsCard')) wireFieldsPanel(LAST_ANALYSIS);
   if (LAST_ANALYSIS && document.getElementById('compareCard')) wireComparePanel(LAST_ANALYSIS);
+  if (LAST_ANALYSIS && document.getElementById('diffCard')) wireDiffPanel(LAST_ANALYSIS);
   const analyze = async (text, name, mime, ocr) => {
     setDocResult(`<div class="card card-pad stack"><div class="skel" style="width:45%"></div><div class="skel" style="width:88%"></div><div class="tiny muted">${t('analyzing')}</div></div>`);
     try {
@@ -924,6 +986,7 @@ async function renderDocuments() {
       LAST_ANALYSIS = { ...res.analysis, document_id: res.document.id };
       wireFieldsPanel(LAST_ANALYSIS);
       wireComparePanel(LAST_ANALYSIS);
+      wireDiffPanel(LAST_ANALYSIS);
       $('#attachCase').addEventListener('change', async (e) => {
         if (!e.target.value) return;
         await api('/api/documents/' + res.document.id, { method: 'PATCH', body: { case_id: e.target.value } }).catch(async () => {
@@ -982,6 +1045,7 @@ async function renderDocuments() {
     LAST_ANALYSIS = a;
     wireFieldsPanel(a);
     wireComparePanel(a);
+    wireDiffPanel(a);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }));
 }
