@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS searches (
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL,
   q TEXT NOT NULL,
+  q_hash TEXT,
   results INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );

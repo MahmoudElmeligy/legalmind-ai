@@ -58,6 +58,19 @@ function sharePageHtml(view, errorCode) {
   </div></body></html>`;
 }
 
+const ENC_PREFIX = 'v1:';
+async function encD(dek, text) {
+  if (!dek || text == null || text === '') return text == null ? '' : String(text);
+  return ENC_PREFIX + await encText(dek, String(text));
+}
+async function decD(dek, text) {
+  if (text == null) return '';
+  const v = String(text);
+  if (!v.startsWith(ENC_PREFIX)) return v;
+  if (!dek) return '';
+  try { return await decText(dek, v.slice(ENC_PREFIX.length)); } catch (e) { return ''; }
+}
+
 async function audit(env, userId, action, targetType, targetId, meta) {
   try {
     await env.DB.prepare('INSERT INTO audit_log (id, user_id, ts, action, target_type, target_id, meta) VALUES (?,?,?,?,?,?,?)')
@@ -189,16 +202,21 @@ async function workspace(env, user) {
     env.DB.prepare('SELECT id, document_id, summary, summary_mode, clauses, high, medium, low, entities, stats, created_at FROM analyses WHERE user_id = ? ORDER BY created_at DESC').bind(user.id).all(),
     env.DB.prepare('SELECT q, results, created_at FROM searches WHERE user_id = ? ORDER BY created_at DESC LIMIT 40').bind(user.id).all(),
   ]);
+  const dek = await userDek(user);
+  const analysisRows = [];
+  for (const a of analyses.results || []) {
+    analysisRows.push({ ...a, summary: await decD(dek, a.summary) });
+  }
   const analysisByDoc = {};
-  for (const a of analyses.results || []) analysisByDoc[a.document_id] = a;
+  for (const a of analysisRows) analysisByDoc[a.document_id] = a;
   return {
     user: publicUser(user),
     clients: clients.results || [],
     cases: (cases.results || []).map((c) => ({ ...c, tasks: (tasks.results || []).filter((t) => t.case_id === c.id) })),
     tasks: tasks.results || [],
     documents: (documents.results || []).map((d) => ({ ...d, analysis: analysisByDoc[d.id] || null })),
-    analyses: analyses.results || [],
-    searches: searches.results || [],
+    analyses: analysisRows,
+    searches: await Promise.all((searches.results || []).map(async (r) => ({ ...r, q: await decD(dek, r.q) }))),
   };
 }
 
@@ -213,9 +231,12 @@ async function analytics(env, user) {
   const byDay = await env.DB.prepare(
     "SELECT substr(created_at,1,10) AS day, COUNT(*) AS n FROM searches WHERE user_id = ? AND created_at >= ? GROUP BY day"
   ).bind(user.id, new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10)).all();
-  const topics = await env.DB.prepare(
-    'SELECT q, COUNT(*) AS n FROM searches WHERE user_id = ? GROUP BY q ORDER BY n DESC, q ASC LIMIT 6'
+  const topicRows = await env.DB.prepare(
+    "SELECT COALESCE(q_hash, q) AS k, COUNT(*) AS n, MIN(q) AS sample FROM searches WHERE user_id = ? GROUP BY COALESCE(q_hash, q) ORDER BY n DESC LIMIT 6"
   ).bind(user.id).all();
+  const dekA = await userDek(user);
+  const topics = { results: [] };
+  for (const row of topicRows.results || []) topics.results.push({ q: await decD(dekA, row.sample), n: row.n });
   const avgMs = await env.DB.prepare("SELECT AVG(CAST(json_extract(stats, '$.ms') AS INTEGER)) AS ms FROM analyses WHERE user_id = ?").bind(user.id).first();
   return {
     documents: docs.n || 0,
@@ -579,10 +600,10 @@ async function route(request, env) {
         await env.DB.prepare('INSERT INTO documents (id, user_id, case_id, name, mime, chars, text, text_enc, created_at) VALUES (?,?,?,?,?,?,?,?,?)')
           .bind(docId, user.id, caseId, String(b.name || 'document').slice(0, 160), String(b.mime || '').slice(0, 80), text.length, textEnc ? '' : text.slice(0, 100000), textEnc, now()).run();
         await env.DB.prepare('INSERT INTO analyses (id, user_id, document_id, summary, summary_mode, clauses, high, medium, low, entities, stats, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-          .bind(analysisId, user.id, docId, result.summary, result.summary_mode, result.clauses, result.counts.high, result.counts.medium, result.counts.low, JSON.stringify(result.entities), JSON.stringify(result.stats), now()).run();
+          .bind(analysisId, user.id, docId, await encD(dek, result.summary), result.summary_mode, result.clauses, result.counts.high, result.counts.medium, result.counts.low, JSON.stringify(result.entities), JSON.stringify(result.stats), now()).run();
         for (const f of result.flags) {
           await env.DB.prepare('INSERT INTO findings (id, user_id, analysis_id, rule, severity, title, reason, questions, clause_index, clause_text) VALUES (?,?,?,?,?,?,?,?,?,?)')
-            .bind(uid('fnd'), user.id, analysisId, f.rule, f.severity, f.title, f.reason, JSON.stringify(f.questions || []), f.clause ? f.clause.i : null, f.clause ? f.clause.text.slice(0, 1200) : null).run();
+            .bind(uid('fnd'), user.id, analysisId, f.rule, f.severity, f.title, f.reason, JSON.stringify(f.questions || []), f.clause ? f.clause.i : null, f.clause ? await encD(dek, f.clause.text.slice(0, 1200)) : null).run();
         }
         await audit(env, user.id, 'document.create', 'document', docId, (b.name || 'document').slice(0, 120));
         return json({ document: { id: docId, name: b.name || 'document', chars: text.length, case_id: caseId }, analysis: { id: analysisId, ...result } }, 201);
@@ -614,8 +635,11 @@ async function route(request, env) {
           }
           delete doc.text_enc;
           await audit(env, user.id, 'document.view', 'document', id, doc.name ? String(doc.name).slice(0, 120) : null);
+          const dek2 = await userDek(user);
           const ana = await env.DB.prepare('SELECT * FROM analyses WHERE document_id = ? AND user_id = ? ORDER BY created_at DESC').bind(id, user.id).first();
+          if (ana) ana.summary = await decD(dek2, ana.summary);
           const findings = ana ? (await env.DB.prepare('SELECT * FROM findings WHERE analysis_id = ? AND user_id = ?').bind(ana.id, user.id).all()).results : [];
+          for (const f of findings) f.clause_text = await decD(dek2, f.clause_text);
           return json({ document: doc, analysis: ana, findings });
         }
         if (method === 'POST' && path.endsWith('/diff')) {
@@ -714,8 +738,12 @@ async function route(request, env) {
       if (path === '/api/searches' && method === 'POST') {
         const b = await body();
         const q = String(b.q || '').trim().slice(0, 300);
-        if (q) await env.DB.prepare('INSERT INTO searches (id, user_id, q, results, created_at) VALUES (?,?,?,?,?)')
-          .bind(uid('sch'), user.id, q, parseInt(b.results || 0, 10) || 0, now()).run();
+        if (q) {
+          const dekS = await userDek(user);
+          const qh = (await sha256(String(q).trim().toLowerCase())).slice(0, 32);
+          await env.DB.prepare('INSERT INTO searches (id, user_id, q, q_hash, results, created_at) VALUES (?,?,?,?,?,?)')
+            .bind(uid('sch'), user.id, await encD(dekS, q), qh, parseInt(b.results || 0, 10) || 0, now()).run();
+        }
         return json({ ok: true });
       }
       if (path === '/api/ask' && method === 'POST') {
