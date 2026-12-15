@@ -306,6 +306,43 @@ export function extractEntities(text) {
   };
 }
 
+/* key contract fields, each tied to the clause it came from */
+export function extractFields(clauses) {
+  const out = [];
+  const push = (field, value, c, why) => {
+    const v = String(value || '').trim();
+    if (!v || v.length < 2) return;
+    if (out.some((f) => f.field === field && f.value === v)) return;
+    out.push({ field, value: v.slice(0, 220), clause_index: c ? c.i : null, clause_text: c ? String(c.text).slice(0, 240) : '', basis: why });
+  };
+  const find = (re) => {
+    for (const c of clauses) {
+      const m = String(c.text).match(re);
+      if (m) return { c, m };
+    }
+    return null;
+  };
+  const law = find(/(?:القانون الواجب التطبيق|يخضع[^.]{0,120}لقانون[^.]{0,80}|تختص[^.]{0,60}محاكم[^.]{0,60})/);
+  if (law) push('governing_law', law.m[0], law.c, 'clause names the governing law or forum');
+  const notice = find(/(?:إخطار|اخطار|مهلة الإخطار)[^.]{0,140}/);
+  if (notice) push('notice', notice.m[0], notice.c, 'clause mentions a notice requirement');
+  const term = find(/(?:لمدة\s+[^.]{0,60}|مدة العقد[^.]{0,80}|مدة التنفيذ[^.]{0,80}|مدة التجربة[^.]{0,60})/);
+  if (term) push('term', term.m[0], term.c, 'clause states a term or duration');
+  const renewal = find(/(?:يُجدد|يتجدد|يُجدَّد|التجديد|تلقائيًا لمدة)[^.]{0,120}/);
+  if (renewal) push('renewal', renewal.m[0], renewal.c, 'clause describes renewal');
+  for (const c of clauses) {
+    const txt = String(c.text);
+    const am = txt.match(/(\d[\d.,٫]*)\s*(جنيه|ج\.م|دولار|ريال|درهم|يورو)[^.]{0,60}/);
+    if (am) push('amount', am[0], c, 'money figure in the clause');
+    const dm = txt.match(/\b\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}\b|(\d{1,2})\s+(يناير|فبراير|مارس|أبريل|ابريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|نوفمبر|ديسمبر)\s+(\d{4})/);
+    if (dm) push('date', dm[0], c, 'date written in the clause');
+    const pm = txt.match(/(?:بين|الطرف الأول|الطرف الثاني)[^.]{0,120}/);
+    if (pm && !out.some((f) => f.field === 'party')) push('party', pm[0], c, 'party named in the clause');
+  }
+  const order = ['party', 'term', 'amount', 'notice', 'renewal', 'governing_law', 'date'];
+  return out.sort((a, b) => order.indexOf(a.field) - order.indexOf(b.field)).slice(0, 14);
+}
+
 function summarizeExtractive(text, lang = 'ar') {
   const sentences = String(text || '')
     .replace(/\s+/g, ' ')
@@ -493,15 +530,17 @@ export async function analyze(env, text, lang = 'ar') {
   }
   const counts = { high: 0, medium: 0, low: 0 };
   for (const f of flags) counts[f.severity] += 1;
+  const fields = extractFields(clauses);
   return {
     summary, summary_mode: summaryMode,
     clauses: clauses.length,
-    flags, counts, entities,
+    flags, counts, entities, fields,
     stats: {
       chars: t.length,
       words: t.split(/\s+/).filter(Boolean).length,
       pages: Math.max(1, Math.ceil(t.length / 1800)),
       ms: Date.now() - started,
+      fields,
     },
   };
 }
