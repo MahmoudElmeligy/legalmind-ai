@@ -10,7 +10,7 @@ const I = {
   ar: {
     brandSub: 'منصة بحث قانوني', nav_workspace: 'مساحة العمل', nav_data: 'البيانات',
     assistant: 'المساعد القانوني', documents: 'تحليل المستندات', search: 'البحث القانوني', cases: 'القضايا',
-    clients: 'العملاء', risk: 'كشف المخاطر', analytics: 'لوحة التحليلات', audit: 'سجل النشاط', users: 'المستخدمون', corpus: 'المجموعة القانونية',
+    clients: 'العملاء', memos: 'المذكرات', risk: 'كشف المخاطر', analytics: 'لوحة التحليلات', audit: 'سجل النشاط', users: 'المستخدمون', corpus: 'المجموعة القانونية',
     account: 'الحساب', signout: 'خروج',
     signin_title: 'تسجيل الدخول', signup_title: 'إنشاء حساب', signin_lead: 'ادخل إلى مساحة عملك القانونية.',
     signup_lead: 'أنشئ حسابك، وستبدأ مساحة عمل فارغة خاصة بك.',
@@ -204,6 +204,7 @@ const NAV = [
   { key: 'assistant', roles: ['admin', 'lawyer', 'researcher'], group: 'workspace' },
   { key: 'documents', roles: ['admin', 'lawyer', 'researcher'], group: 'workspace' },
   { key: 'search', roles: ['admin', 'lawyer', 'researcher'], group: 'workspace' },
+  { key: 'memos', roles: ['admin', 'lawyer', 'researcher'], group: 'workspace' },
   { key: 'cases', roles: ['admin', 'lawyer'], group: 'workspace' },
   { key: 'clients', roles: ['admin', 'lawyer'], group: 'workspace' },
   { key: 'risk', roles: ['admin', 'lawyer', 'researcher'], group: 'workspace' },
@@ -1104,6 +1105,83 @@ async function renderDocuments() {
 
 /* ------------------------------------------------------------------ cases */
 let OPEN_CASE = null;
+let OPEN_MEMO = null;
+async function renderMemos() {
+  await refreshWorkspace();
+  const data = await api('/api/memos');
+  const memos = data.memos || [];
+  const caseTitle = (id) => (WS.cases.find((c) => c.id === id) || {}).title || '';
+  const editor = OPEN_MEMO ? `
+    <div class="card card-pad stack" style="gap:12px">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div class="eyebrow">${OPEN_MEMO.id ? pick('تعديل مذكرة', 'Edit memo') : pick('مذكرة جديدة', 'New memo')}</div>
+        <button class="btn ghost sm" id="memoClose">${pick('إغلاق', 'Close')}</button>
+      </div>
+      <input class="input" id="memoTitle" placeholder="${pick('عنوان المذكرة', 'Memo title')}" value="${esc(OPEN_MEMO.title || '')}">
+      <select class="select" id="memoCase">
+        <option value="">${pick('بدون ربط بقضية', 'Not linked to a case')}</option>
+        ${WS.cases.map((c) => `<option value="${c.id}" ${OPEN_MEMO.case_id === c.id ? 'selected' : ''}>${esc(c.title)}</option>`).join('')}
+      </select>
+      <textarea class="input" id="memoBody" rows="12" placeholder="${pick('نص المذكرة…', 'Memo text…')}" style="font-family:var(--serif);line-height:1.9;min-height:220px">${esc(OPEN_MEMO.body || '')}</textarea>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn primary" id="memoSave">${pick('حفظ المذكرة', 'Save memo')}</button>
+        ${OPEN_MEMO.id ? `<button class="btn ghost" id="memoDelete">${pick('حذف', 'Delete')}</button>` : ''}
+        <span class="tiny muted">${pick('نص المذكرة مشفَّر بمفتاح حسابك، مثل نص المستندات.', 'Memo text is encrypted with your account key, like document text.')}</span>
+      </div>
+    </div>` : '';
+  renderShell(`
+    <div class="stack">
+      ${editor}
+      <div class="card">
+        <div class="card-head">
+          <h2>${pick('المذكرات', 'Memos')}</h2>
+          <div class="row" style="gap:8px">
+            <span class="hint">${num(memos.length)} ${pick('مذكرة', 'memos')}</span>
+            ${OPEN_MEMO ? '' : `<button class="btn primary sm" id="memoNew">${pick('+ مذكرة جديدة', '+ New memo')}</button>`}
+          </div>
+        </div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>${pick('العنوان', 'Title')}</th><th>${pick('القضية', 'Case')}</th><th>${pick('آخر تحديث', 'Updated')}</th><th></th></tr></thead>
+          <tbody>${memos.map((m) => `<tr>
+            <td>${esc(m.title)}</td>
+            <td class="tiny">${esc(caseTitle(m.case_id) || '—')}</td>
+            <td class="tiny muted">${esc(String(m.updated_at || '').replace('T', ' ').slice(0, 16))}</td>
+            <td><button class="btn ghost sm" data-memo="${m.id}">${pick('فتح', 'Open')}</button></td>
+          </tr>`).join('') || `<tr><td colspan="4" class="empty">${pick('لا مذكرات بعد.', 'No memos yet.')}</td></tr>`}</tbody>
+        </table></div>
+      </div>
+    </div>`);
+  const newBtn = document.getElementById('memoNew');
+  if (newBtn) newBtn.addEventListener('click', () => { OPEN_MEMO = { title: '', body: '', case_id: '' }; renderMemos(); });
+  const closeBtn = document.getElementById('memoClose');
+  if (closeBtn) closeBtn.addEventListener('click', () => { OPEN_MEMO = null; renderMemos(); });
+  $$('[data-memo]').forEach((b) => b.addEventListener('click', async () => {
+    const r = await api('/api/memos/' + b.dataset.memo);
+    OPEN_MEMO = r.memo;
+    renderMemos();
+  }));
+  const save = document.getElementById('memoSave');
+  if (save) save.addEventListener('click', async () => {
+    const title = document.getElementById('memoTitle').value.trim();
+    const body = document.getElementById('memoBody').value;
+    const caseId = document.getElementById('memoCase').value || null;
+    if (!title) { toast(pick('اكتب عنوانًا للمذكرة', 'Give the memo a title')); return; }
+    if (OPEN_MEMO.id) await api('/api/memos/' + OPEN_MEMO.id, { method: 'PATCH', body: { title, body, case_id: caseId } });
+    else { const r = await api('/api/memos', { method: 'POST', body: { title, body, case_id: caseId } }); OPEN_MEMO = { ...OPEN_MEMO, id: r.memo.id }; }
+    OPEN_MEMO = null;
+    toast(pick('تم حفظ المذكرة', 'Memo saved'));
+    renderMemos();
+  });
+  const del = document.getElementById('memoDelete');
+  if (del) del.addEventListener('click', async () => {
+    if (!confirm(pick('حذف المذكرة نهائيًا؟', 'Delete this memo permanently?'))) return;
+    await api('/api/memos/' + OPEN_MEMO.id, { method: 'DELETE' }).catch(() => {});
+    OPEN_MEMO = null;
+    toast(pick('تم حذف المذكرة', 'Memo deleted'));
+    renderMemos();
+  });
+}
+
 async function renderCases() {
   if (OPEN_CASE) return renderCaseDetail(OPEN_CASE);
   const clientName = (id) => (WS.clients.find((c) => c.id === id) || {}).name || '—';
@@ -1512,6 +1590,7 @@ async function render() {
     if (ROUTE === 'assistant') return renderAssistant();
     if (ROUTE === 'documents') return renderDocuments();
     if (ROUTE === 'search') return renderSearch();
+    if (ROUTE === 'memos') return renderMemos();
     if (ROUTE === 'cases') return renderCases();
     if (ROUTE === 'clients') return renderClients();
     if (ROUTE === 'risk') return renderRisk();

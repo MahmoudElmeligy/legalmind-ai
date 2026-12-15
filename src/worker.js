@@ -312,7 +312,7 @@ async function route(request, env) {
       if (path === '/api/me' && method === 'DELETE') {
         const admins = await env.DB.prepare("SELECT count(*) AS n FROM users WHERE role = 'admin'").first();
         if (user.role === 'admin' && ((admins && admins.n) || 0) <= 1) return json({ error: 'last-admin' }, 409);
-        for (const table of ['findings', 'analyses', 'documents', 'tasks', 'cases', 'clients', 'searches', 'sessions', 'audit_log']) {
+        for (const table of ['findings', 'analyses', 'documents', 'tasks', 'cases', 'clients', 'searches', 'sessions', 'audit_log', 'memos']) {
           await env.DB.prepare('DELETE FROM ' + table + ' WHERE user_id = ?').bind(user.id).run();
         }
         await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id).run();
@@ -326,6 +326,69 @@ async function route(request, env) {
       if (path === '/api/workspace') return json(await workspace(env, user));
       if (path === '/api/analytics') return json(await analytics(env, user));
 
+      if (path === '/api/memos' && method === 'GET') {
+        const rows = await env.DB.prepare('SELECT id, title, case_id, created_at, updated_at FROM memos WHERE user_id = ? ORDER BY updated_at DESC LIMIT 200').bind(user.id).all();
+        return json({ memos: rows.results || [] });
+      }
+      if (path === '/api/memos' && method === 'POST') {
+        const b = await body();
+        const title = str(b.title, 160).trim();
+        if (!title) return json({ error: 'missing-title' }, 400);
+        const dek = await userDek(user);
+        if (!dek) return json({ error: 'locked' }, 409);
+        let caseId = b.case_id || null;
+        if (caseId) {
+          const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').bind(caseId, user.id).first();
+          if (!owned) return json({ error: 'not-found' }, 404);
+        }
+        const id = uid('memo');
+        const bodyEnc = await encText(dek, String(b.body || '').slice(0, 20000));
+        await env.DB.prepare('INSERT INTO memos (id, user_id, title, body_enc, case_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)')
+          .bind(id, user.id, title, bodyEnc, caseId, now(), now()).run();
+        await audit(env, user.id, 'memo.create', 'memo', id, title);
+        return json({ memo: { id, title, case_id: caseId, created_at: now(), updated_at: now() } }, 201);
+      }
+      if (path.startsWith('/api/memos/')) {
+        const id = path.split('/')[3];
+        if (method === 'GET') {
+          const row = await env.DB.prepare('SELECT id, title, body_enc, case_id, created_at, updated_at FROM memos WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          if (!row) return json({ error: 'not-found' }, 404);
+          const dek = await userDek(user);
+          let body = '';
+          if (row.body_enc) {
+            try { body = dek ? await decText(dek, row.body_enc) : ''; } catch (e) { body = ''; }
+          }
+          await audit(env, user.id, 'memo.view', 'memo', id, row.title ? String(row.title).slice(0, 120) : null);
+          return json({ memo: { id: row.id, title: row.title, body, case_id: row.case_id, created_at: row.created_at, updated_at: row.updated_at } });
+        }
+        if (method === 'PATCH') {
+          const b = await body();
+          const row = await env.DB.prepare('SELECT id, title FROM memos WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          if (!row) return json({ error: 'not-found' }, 404);
+          let caseId = b.case_id === undefined ? undefined : (b.case_id || null);
+          if (caseId) {
+            const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').bind(caseId, user.id).first();
+            if (!owned) return json({ error: 'not-found' }, 404);
+          }
+          let bodyEnc = null;
+          if (b.body !== undefined) {
+            const dek = await userDek(user);
+            if (!dek) return json({ error: 'locked' }, 409);
+            bodyEnc = await encText(dek, String(b.body || '').slice(0, 20000));
+          }
+          const res = await env.DB.prepare('UPDATE memos SET title = COALESCE(?, title), body_enc = COALESCE(?, body_enc), case_id = CASE WHEN ? IS NULL THEN case_id ELSE ? END, updated_at = ? WHERE id = ? AND user_id = ?')
+            .bind(b.title === undefined ? null : str(b.title, 160).trim(), bodyEnc, caseId === undefined ? null : String(caseId), caseId === undefined ? null : caseId, now(), id, user.id).run();
+          if (!changed(res)) return json({ error: 'not-found' }, 404);
+          await audit(env, user.id, 'memo.update', 'memo', id, Object.keys(b).join(',').slice(0, 80));
+          return json({ ok: true });
+        }
+        if (method === 'DELETE') {
+          const res = await env.DB.prepare('DELETE FROM memos WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+          if (!changed(res)) return json({ error: 'not-found' }, 404);
+          await audit(env, user.id, 'memo.delete', 'memo', id);
+          return json({ ok: true });
+        }
+      }
       if (path === '/api/clients' && method === 'POST') {
         const b = await body();
         if (!String(b.name || '').trim()) return json({ error: 'missing-name' }, 400);
