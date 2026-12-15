@@ -418,7 +418,7 @@ async function route(request, env) {
       }
       if (path.startsWith('/api/documents/')) {
         const id = path.split('/')[3];
-        if (method === 'PATCH') {
+        if (method === 'PATCH' && !path.endsWith('/fields')) {
           const b = await body();
           let caseId = b.case_id || null;
           if (caseId) {
@@ -445,6 +445,25 @@ async function route(request, env) {
           const ana = await env.DB.prepare('SELECT * FROM analyses WHERE document_id = ? AND user_id = ? ORDER BY created_at DESC').bind(id, user.id).first();
           const findings = ana ? (await env.DB.prepare('SELECT * FROM findings WHERE analysis_id = ? AND user_id = ?').bind(ana.id, user.id).all()).results : [];
           return json({ document: doc, analysis: ana, findings });
+        }
+        if (method === 'PATCH' && path.endsWith('/fields')) {
+          const b = await body();
+          const doc = await env.DB.prepare('SELECT id FROM documents WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          if (!doc) return json({ error: 'not-found' }, 404);
+          const ana = await env.DB.prepare('SELECT id, stats FROM analyses WHERE document_id = ? AND user_id = ? ORDER BY created_at DESC').bind(id, user.id).first();
+          if (!ana) return json({ error: 'not-found' }, 404);
+          let stats = {};
+          try { stats = JSON.parse(ana.stats || '{}'); } catch (e) { stats = {}; }
+          const fields = Array.isArray(b.fields) ? b.fields.slice(0, 20).map((f) => ({
+            field: str(f.field, 40),
+            value: str(f.value, 220),
+            clause_index: f.clause_index == null ? null : Number(f.clause_index),
+            clause_text: str(f.clause_text, 240),
+            basis: str(f.basis, 120),
+          })) : [];
+          stats.fields = fields;
+          await env.DB.prepare('UPDATE analyses SET stats = ? WHERE id = ? AND user_id = ?').bind(JSON.stringify(stats), ana.id, user.id).run();
+          return json({ ok: true, fields });
         }
         if (method === 'DELETE') {
           const ana = await env.DB.prepare('SELECT id FROM analyses WHERE document_id = ? AND user_id = ?').bind(id, user.id).all();

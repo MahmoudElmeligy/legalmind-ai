@@ -330,9 +330,11 @@ export function extractFields(clauses) {
   if (term) push('term', term.m[0], term.c, 'clause states a term or duration');
   const renewal = find(/(?:يُجدد|يتجدد|يُجدَّد|التجديد|تلقائيًا لمدة)[^.]{0,120}/);
   if (renewal) push('renewal', renewal.m[0], renewal.c, 'clause describes renewal');
+  const CURR = '(?:جنيه|ج\\.م|دولار|ريال|درهم|يورو|دينار|AED|USD|EGP)';
+  const AMT_RE = new RegExp('(?:' + CURR + '\\s*\\d[\\d.,\u066C]*)|(?:\\d[\\d.,\u066C]*\\s*(?:' + CURR + '))|(?:(?:مبلغ|قيمة|أجر|إيجار|مقابل|بدل)[^.\\n]{0,40}?\\d[\\d.,\u066C]{2,}[^.\\n]{0,20})');
   for (const c of clauses) {
-    const txt = String(c.text);
-    const am = txt.match(/(\d[\d.,٫]*)\s*(جنيه|ج\.م|دولار|ريال|درهم|يورو)[^.]{0,60}/);
+    const txt = String(c.text).replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
+    const am = txt.match(AMT_RE);
     if (am) push('amount', am[0], c, 'money figure in the clause');
     const dm = txt.match(/\b\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}\b|(\d{1,2})\s+(يناير|فبراير|مارس|أبريل|ابريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|نوفمبر|ديسمبر)\s+(\d{4})/);
     if (dm) push('date', dm[0], c, 'date written in the clause');

@@ -31,6 +31,11 @@ const I = {
     mode_open: 'إجابة عامة من معرفة النموذج، غير مستندة إلى المجموعة',
     open_note: 'إجابة عامة من معرفة النموذج: لا تستند إلى نصوص المجموعة ولا تحمل أرقام مواد. للاستشهاد بالمادة والصفحة استخدم الوضع المستند إلى النصوص.',
     seg_grounded: 'مستند إلى النصوص', seg_open: 'إجابة عامة',
+    fields_title: 'الحقول المستخرجة', fields_hint: 'كل قيمة مرتبطة بالبند الذي وردت فيه. عدّلها ثم احفظ.',
+    field_party: 'طرف', field_term: 'المدة', field_amount: 'المبلغ', field_notice: 'مدة الإخطار',
+    field_renewal: 'التجديد', field_governing_law: 'القانون الواجب التطبيق', field_date: 'تاريخ',
+    clause_link: 'البند', save_fields: 'حفظ الحقول', fields_saved: 'تم حفظ الحقول',
+    add_to_case: 'أضف إلى القضية', added_to_case: 'أُضيفت الحقول إلى ملاحظات القضية',
     hint_grounded: 'الإجابة تُبنى على المواد المسترجعة فقط', hint_open: 'إجابة عامة، بلا مصادر ولا أرقام مواد',
     no_source_note: 'المساعد لا يجيب إلا من المصادر المضمّنة، ولا يخمّن.', suggestions: 'جرّب سؤالًا:',
     answer_label: 'الإجابة', citation: 'المصدر', article: 'المادة', page: 'صفحة', open_source: 'فتح النص الأصلي',
@@ -88,6 +93,11 @@ const I = {
     mode_open: 'General answer from the model, not drawn from the corpus',
     open_note: 'A general answer from the model: it is not drawn from the corpus and carries no article numbers. For a cited answer use the grounded mode.',
     seg_grounded: 'Grounded', seg_open: 'General answer',
+    fields_title: 'Extracted fields', fields_hint: 'Each value is tied to the clause it came from. Edit, then save.',
+    field_party: 'Party', field_term: 'Term', field_amount: 'Amount', field_notice: 'Notice period',
+    field_renewal: 'Renewal', field_governing_law: 'Governing law', field_date: 'Date',
+    clause_link: 'Clause', save_fields: 'Save fields', fields_saved: 'Fields saved',
+    add_to_case: 'Add to case', added_to_case: 'Fields added to the case notes',
     hint_grounded: 'Answers are built only from retrieved provisions', hint_open: 'General answer, no sources and no article numbers',
     no_source_note: 'The assistant answers only from the bundled sources, and does not guess.', suggestions: 'Try asking:',
     answer_label: 'Answer', citation: 'Source', article: 'Article', page: 'Page', open_source: 'Open original text',
@@ -689,6 +699,51 @@ function riskCardHtml(f) {
       ${f.questions && f.questions.length ? `<div class="tiny muted" style="margin-top:9px">${t('questions_for_lawyer')}</div><ul>${f.questions.map((q) => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}
     </div>`;
 }
+const BASIS_AR = {
+  'party named in the clause': 'الطرف المذكور في البند',
+  'clause states a term or duration': 'البند يحدد مدة أو أجلاً',
+  'money figure in the clause': 'مبلغ مالي ورد في البند',
+  'clause describes renewal': 'البند يصف التجديد',
+  'clause names the governing law or forum': 'البند يحدد القانون الواجب التطبيق أو المحكمة المختصة',
+  'date written in the clause': 'تاريخ مكتوب في البند',
+  'clause mentions a notice requirement': 'البند يشير إلى شرط إخطار',
+};
+function basisText(basis) {
+  if (!basis) return '';
+  return pick(BASIS_AR[basis] || basis, basis);
+}
+
+function wireFieldsPanel(analysis) {
+  const card = document.getElementById('fieldsCard');
+  if (!card) return;
+  const stats = typeof analysis.stats === 'string' ? JSON.parse(analysis.stats || '{}') : (analysis.stats || {});
+  const fields = stats.fields || [];
+  const docId = analysis.document_id;
+  card.querySelectorAll('[data-clause]').forEach((b) => b.addEventListener('click', () => {
+    const t2 = card.querySelector('[data-clause-text="' + b.dataset.clause + '"]');
+    if (t2) t2.hidden = !t2.hidden;
+  }));
+  const save = document.getElementById('saveFields');
+  if (save) save.addEventListener('click', async () => {
+    const next = fields.map((f, i) => Object.assign({}, f, { value: (card.querySelector('[data-field-input="' + i + '"]') || {}).value || f.value }));
+    await api('/api/documents/' + docId + '/fields', { method: 'PATCH', body: { fields: next } }).catch(() => {});
+    toast(t('fields_saved'));
+  });
+  const picker = document.getElementById('fieldCase');
+  if (picker) picker.addEventListener('change', async (e) => {
+    const caseId = e.target.value;
+    if (!caseId) return;
+    const next = fields.map((f, i) => Object.assign({}, f, { value: (card.querySelector('[data-field-input="' + i + '"]') || {}).value || f.value }));
+    const c = WS.cases.find((x) => x.id === caseId) || {};
+    const block = next.map((f) => '- ' + (t('field_' + f.field) || f.field) + ': ' + f.value + (f.clause_index ? ' (' + t('clause_link') + ' ' + num(f.clause_index) + ')' : '')).join('\n');
+    const stamp = pick('الحقول المستخرجة من مستند:', 'Fields extracted from a document:');
+    const notes = ((c.notes || '') + '\n\n' + stamp + '\n' + block).trim().slice(0, 3900);
+    await api('/api/cases/' + caseId, { method: 'PATCH', body: { notes } }).catch(() => {});
+    await refreshWorkspace();
+    toast(t('added_to_case'));
+  });
+}
+
 function analysisHtml(analysis, findings, name) {
   const c = { high: analysis.high || 0, medium: analysis.medium || 0, low: analysis.low || 0 };
   const total = c.high + c.medium + c.low || 1;
@@ -713,6 +768,26 @@ function analysisHtml(analysis, findings, name) {
             <span>${pick('زمن التحليل', 'analysis time')} ${num(stats.ms || 0)} ms</span></div>
         </div>
       </div>
+      ${(stats.fields && stats.fields.length) ? `
+      <div class="card" id="fieldsCard">
+        <div class="card-head"><h2>${t('fields_title')}</h2><div class="hint">${t('fields_hint')}</div></div>
+        <div class="card-pad stack" style="gap:10px">
+          ${stats.fields.map((f, i) => `
+            <div class="field-row" data-idx="${i}">
+              <div class="row" style="gap:8px;align-items:center">
+                <span class="chip">${t('field_' + f.field) || esc(f.field)}</span>
+                <input class="input" style="flex:1" value="${esc(f.value)}" data-field-input="${i}">
+                ${f.clause_index ? `<button class="btn ghost sm" data-clause="${i}">${t('clause_link')} ${num(f.clause_index)}</button>` : ''}
+              </div>
+              ${f.clause_text ? `<div class="legal-quote" hidden data-clause-text="${i}" style="font-size:13px;margin-top:6px">${esc(f.clause_text)}</div>` : ''}
+              <div class="tiny muted" style="margin-top:4px">${esc(basisText(f.basis))}</div>
+            </div>`).join('')}
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button class="btn primary sm" id="saveFields">${t('save_fields')}</button>
+            ${WS.cases.length ? `<select class="select" id="fieldCase" style="width:auto"><option value="">${t('add_to_case')}</option>${WS.cases.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('')}</select>` : ''}
+          </div>
+        </div>
+      </div>` : ''}
       <div class="card">
         <div class="card-head"><h2>${t('flags')}</h2><div class="hint">${num(c.high + c.medium + c.low)} ${pick('ملاحظة', 'findings')}</div></div>
         <div class="card-pad stack" style="gap:10px">
@@ -732,6 +807,7 @@ function analysisHtml(analysis, findings, name) {
 }
 
 /* ------------------------------------------------------------------ documents view */
+let LAST_ANALYSIS = null;
 let LAST_DOC_RESULT = '';
 function setDocResult(html) { LAST_DOC_RESULT = html; const el = document.getElementById('docResult'); if (el) el.innerHTML = html; }
 async function renderDocuments() {
@@ -772,6 +848,7 @@ async function renderDocuments() {
       </div>
     </div>`);
   if (LAST_DOC_RESULT) { const el = document.getElementById('docResult'); if (el) el.innerHTML = LAST_DOC_RESULT; }
+  if (LAST_ANALYSIS && document.getElementById('fieldsCard')) wireFieldsPanel(LAST_ANALYSIS);
   const analyze = async (text, name, mime, ocr) => {
     setDocResult(`<div class="card card-pad stack"><div class="skel" style="width:45%"></div><div class="skel" style="width:88%"></div><div class="tiny muted">${t('analyzing')}</div></div>`);
     try {
@@ -782,7 +859,9 @@ async function renderDocuments() {
           <div><div class="eyebrow">${t('saved')}${ocr ? ' · OCR' : ''}</div><div style="font-weight:600">${esc(name)}</div></div>
           <div class="row"><select class="select" id="attachCase" style="width:auto"><option value="">${t('add_to_case')}</option>${WS.cases.map((c) => `<option value="${c.id}">${esc(c.title)}</option>`).join('')}</select></div>
         </div>
-        ${analysisHtml(res.analysis, res.analysis.flags || [], name)}`);
+        ${analysisHtml({ ...res.analysis, document_id: res.document.id }, res.analysis.flags || [], name)}`);
+      LAST_ANALYSIS = { ...res.analysis, document_id: res.document.id };
+      wireFieldsPanel(LAST_ANALYSIS);
       $('#attachCase').addEventListener('change', async (e) => {
         if (!e.target.value) return;
         await api('/api/documents/' + res.document.id, { method: 'PATCH', body: { case_id: e.target.value } }).catch(async () => {
@@ -836,7 +915,10 @@ async function renderDocuments() {
   $$('[data-doc]').forEach((b) => b.addEventListener('click', async () => {
     const res = await api('/api/documents/' + b.dataset.doc);
     const findings = (res.findings || []).map((f) => ({ ...f, questions: JSON.parse(f.questions || '[]') }));
-    $('#docResult').innerHTML = analysisHtml(res.analysis || {}, findings, res.document.name);
+    const a = { ...(res.analysis || {}), document_id: res.document.id };
+    $('#docResult').innerHTML = analysisHtml(a, findings, res.document.name);
+    LAST_ANALYSIS = a;
+    wireFieldsPanel(a);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }));
 }
