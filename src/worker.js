@@ -280,13 +280,15 @@ const changed = (res) => (res && res.meta && typeof res.meta.changes === 'number
 
 /* ------------------------------------------------------------------ workspace read */
 async function workspace(env, user) {
+  const wm = await activeWs(env, user);
+  const W = wm ? wm.workspace_id : '__none__';
   const [clients, cases, tasks, documents, analyses, searches] = await Promise.all([
-    env.DB.prepare('SELECT * FROM clients WHERE user_id = ? ORDER BY created_at DESC').bind(user.id).all(),
-    env.DB.prepare('SELECT * FROM cases WHERE user_id = ? ORDER BY opened_at DESC').bind(user.id).all(),
-    env.DB.prepare('SELECT * FROM tasks WHERE user_id = ? ORDER BY created_at ASC').bind(user.id).all(),
-    env.DB.prepare('SELECT id, case_id, name, mime, chars, created_at FROM documents WHERE workspace_id = (SELECT COALESCE(active_ws, (SELECT id FROM workspaces WHERE owner_user_id = ?)) FROM users WHERE id = ?) ORDER BY created_at DESC').bind(user.id, user.id).all(),
-    env.DB.prepare('SELECT id, document_id, summary, summary_mode, clauses, high, medium, low, entities, stats, created_at FROM analyses WHERE user_id = ? ORDER BY created_at DESC').bind(user.id).all(),
-    env.DB.prepare('SELECT q, results, created_at FROM searches WHERE user_id = ? ORDER BY created_at DESC LIMIT 40').bind(user.id).all(),
+    env.DB.prepare('SELECT * FROM clients WHERE workspace_id = ? ORDER BY created_at DESC').bind(W).all(),
+    env.DB.prepare('SELECT * FROM cases WHERE workspace_id = ? ORDER BY opened_at DESC').bind(W).all(),
+    env.DB.prepare('SELECT * FROM tasks WHERE workspace_id = ? ORDER BY created_at ASC').bind(W).all(),
+    env.DB.prepare('SELECT id, case_id, name, mime, chars, created_at FROM documents WHERE workspace_id = ? ORDER BY created_at DESC').bind(W).all(),
+    env.DB.prepare('SELECT a.id, a.document_id, a.summary, a.summary_mode, a.clauses, a.high, a.medium, a.low, a.entities, a.stats, a.created_at FROM analyses a JOIN documents d ON d.id = a.document_id WHERE d.workspace_id = ? ORDER BY a.created_at DESC').bind(W).all(),
+    env.DB.prepare('SELECT q, results, created_at FROM searches WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 40').bind(W).all(),
   ]);
   const dek = await userDek(user);
   const analysisRows = [];
@@ -307,23 +309,25 @@ async function workspace(env, user) {
 }
 
 async function analytics(env, user) {
-  const one = async (sql, ...args) => (await env.DB.prepare(sql).bind(user.id, ...args).first()) || {};
-  const docs = await one('SELECT COUNT(*) AS n FROM documents WHERE user_id = ?');
-  const cases = await one('SELECT COUNT(*) AS n FROM cases WHERE user_id = ?');
-  const openCases = await one("SELECT COUNT(*) AS n FROM cases WHERE user_id = ? AND status != 'closed'");
-  const findings = await one('SELECT SUM(high) AS high, SUM(medium) AS medium, SUM(low) AS low FROM analyses WHERE user_id = ?');
-  const searches = await one('SELECT COUNT(*) AS n FROM searches WHERE user_id = ?');
-  const byStatus = await env.DB.prepare('SELECT status, COUNT(*) AS n FROM cases WHERE user_id = ? GROUP BY status').bind(user.id).all();
+  const wm = await activeWs(env, user);
+  const W = wm ? wm.workspace_id : '__none__';
+  const one = async (sql, ...args) => (await env.DB.prepare(sql).bind(W, ...args).first()) || {};
+  const docs = await one('SELECT COUNT(*) AS n FROM documents WHERE workspace_id = ?');
+  const cases = await one('SELECT COUNT(*) AS n FROM cases WHERE workspace_id = ?');
+  const openCases = await one("SELECT COUNT(*) AS n FROM cases WHERE workspace_id = ? AND status != 'closed'");
+  const findings = await one('SELECT SUM(high) AS high, SUM(medium) AS medium, SUM(low) AS low FROM analyses WHERE document_id IN (SELECT id FROM documents WHERE workspace_id = ?)');
+  const searches = await one('SELECT COUNT(*) AS n FROM searches WHERE workspace_id = ?');
+  const byStatus = await env.DB.prepare('SELECT status, COUNT(*) AS n FROM cases WHERE workspace_id = ? GROUP BY status').bind(W).all();
   const byDay = await env.DB.prepare(
-    "SELECT substr(created_at,1,10) AS day, COUNT(*) AS n FROM searches WHERE user_id = ? AND created_at >= ? GROUP BY day"
-  ).bind(user.id, new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10)).all();
+    "SELECT substr(created_at,1,10) AS day, COUNT(*) AS n FROM searches WHERE workspace_id = ? AND created_at >= ? GROUP BY day"
+  ).bind(W, new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10)).all();
   const topicRows = await env.DB.prepare(
-    "SELECT COALESCE(q_hash, q) AS k, COUNT(*) AS n, MIN(q) AS sample FROM searches WHERE user_id = ? GROUP BY COALESCE(q_hash, q) ORDER BY n DESC LIMIT 6"
-  ).bind(user.id).all();
+    "SELECT COALESCE(q_hash, q) AS k, COUNT(*) AS n, MIN(q) AS sample FROM searches WHERE workspace_id = ? GROUP BY COALESCE(q_hash, q) ORDER BY n DESC LIMIT 6"
+  ).bind(W).all();
   const dekA = await userDek(user);
   const topics = { results: [] };
   for (const row of topicRows.results || []) topics.results.push({ q: await decD(dekA, row.sample), n: row.n });
-  const avgMs = await env.DB.prepare("SELECT AVG(CAST(json_extract(stats, '$.ms') AS INTEGER)) AS ms FROM analyses WHERE user_id = ?").bind(user.id).first();
+  const avgMs = await env.DB.prepare("SELECT AVG(CAST(json_extract(stats, '$.ms') AS INTEGER)) AS ms FROM analyses WHERE document_id IN (SELECT id FROM documents WHERE workspace_id = ?)").bind(W).first();
   return {
     documents: docs.n || 0,
     cases: cases.n || 0,
@@ -484,7 +488,7 @@ async function route(request, env) {
         const link = await env.DB.prepare('SELECT id, user_id, case_id, expires_at, revoked_at FROM share_links WHERE token_hash = ?').bind(hash).first();
         if (!link || link.revoked_at) return denied('not-found', 404);
         if (String(link.expires_at) <= now()) return denied('expired', 410);
-        const row = await env.DB.prepare('SELECT c.title, c.status, c.matter, c.due_at, c.opened_at, cl.name AS client_name FROM cases c LEFT JOIN clients cl ON cl.id = c.client_id WHERE c.id = ? AND c.user_id = ?').bind(link.case_id, link.user_id).first();
+        const row = await env.DB.prepare('SELECT c.title, c.status, c.matter, c.due_at, c.opened_at, cl.name AS client_name FROM cases c LEFT JOIN clients cl ON cl.id = c.client_id WHERE c.id = ?').bind(link.case_id).first();
         if (!row) return denied('not-found', 404);
         const counts = await env.DB.prepare('SELECT count(*) AS n FROM documents WHERE case_id = ? AND user_id = ?').bind(link.case_id, link.user_id).first();
         await env.DB.prepare('UPDATE share_links SET visits = visits + 1, last_visit_at = ? WHERE id = ?').bind(now(), link.id).run();
@@ -506,6 +510,8 @@ async function route(request, env) {
       /* ---- everything below needs a session ---- */
       const user = await currentUser(request, env);
       if (!user) return json({ error: 'unauthorized' }, 401);
+      const __wsRow = await activeWs(env, user);
+      const WID = __wsRow ? __wsRow.workspace_id : '__none__';
 
       if (path === '/api/me' && method === 'GET') {
         const dk = await userDek(user);
@@ -533,7 +539,7 @@ async function route(request, env) {
       if (path === '/api/analytics') return json(await analytics(env, user));
 
       if (path === '/api/shares' && method === 'GET') {
-        const rows = await env.DB.prepare('SELECT s.id, s.case_id, s.created_at, s.expires_at, s.revoked_at, s.visits, s.last_visit_at, c.title AS case_title FROM share_links s LEFT JOIN cases c ON c.id = s.case_id WHERE s.user_id = ? ORDER BY s.created_at DESC LIMIT 100').bind(user.id).all();
+        const rows = await env.DB.prepare('SELECT s.id, s.case_id, s.created_at, s.expires_at, s.revoked_at, s.visits, s.last_visit_at, c.title AS case_title FROM share_links s LEFT JOIN cases c ON c.id = s.case_id WHERE s.workspace_id = ? ORDER BY s.created_at DESC LIMIT 100').bind(WID).all();
         return json({ shares: rows.results || [] });
       }
       if (path.startsWith('/api/shares/') && method === 'DELETE') {
@@ -683,7 +689,7 @@ async function route(request, env) {
         return json({ ok: true, workspace_id: inv.workspace_id, role: inv.role });
       }
       if (path === '/api/memos' && method === 'GET') {
-        const rows = await env.DB.prepare('SELECT id, title, case_id, created_at, updated_at FROM memos WHERE user_id = ? ORDER BY updated_at DESC LIMIT 200').bind(user.id).all();
+        const rows = await env.DB.prepare('SELECT id, title, case_id, created_at, updated_at FROM memos WHERE workspace_id = ? ORDER BY updated_at DESC LIMIT 200').bind(WID).all();
         return json({ memos: rows.results || [] });
       }
       if (path === '/api/memos' && method === 'POST') {
@@ -696,20 +702,20 @@ async function route(request, env) {
         if (!dek) return json({ error: 'locked' }, 409);
         let caseId = b.case_id || null;
         if (caseId) {
-          const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').bind(caseId, user.id).first();
+          const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND workspace_id = ?').bind(caseId, WID).first();
           if (!owned) return json({ error: 'not-found' }, 404);
         }
         const id = uid('memo');
         const bodyEnc = await encText(dek, String(b.body || '').slice(0, 20000));
-        await env.DB.prepare('INSERT INTO memos (id, user_id, title, body_enc, case_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?)')
-          .bind(id, user.id, title, bodyEnc, caseId, now(), now()).run();
+        await env.DB.prepare('INSERT INTO memos (id, user_id, title, body_enc, case_id, created_at, updated_at, workspace_id) VALUES (?,?,?,?,?,?,?,?)')
+          .bind(id, user.id, title, bodyEnc, caseId, now(), now(), WID).run();
         await audit(env, user.id, 'memo.create', 'memo', id, title);
         return json({ memo: { id, title, case_id: caseId, created_at: now(), updated_at: now() } }, 201);
       }
       if (path.startsWith('/api/memos/')) {
         const id = path.split('/')[3];
         if (method === 'GET') {
-          const row = await env.DB.prepare('SELECT id, title, body_enc, case_id, created_at, updated_at FROM memos WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          const row = await env.DB.prepare('SELECT id, title, body_enc, case_id, created_at, updated_at FROM memos WHERE id = ? AND workspace_id = ?').bind(id, WID).first();
           if (!row) return json({ error: 'not-found' }, 404);
           const dek = await userDek(user);
           let body = '';
@@ -723,11 +729,11 @@ async function route(request, env) {
           const mw2 = await activeWs(env, user);
           if (!mw2 || !ROLE_WRITE.has(mw2.role)) return json({ error: 'forbidden' }, 403);
           const b = await body();
-          const row = await env.DB.prepare('SELECT id, title FROM memos WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          const row = await env.DB.prepare('SELECT id, title FROM memos WHERE id = ? AND workspace_id = ?').bind(id, WID).first();
           if (!row) return json({ error: 'not-found' }, 404);
           let caseId = b.case_id === undefined ? undefined : (b.case_id || null);
           if (caseId) {
-            const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').bind(caseId, user.id).first();
+            const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND workspace_id = ?').bind(caseId, WID).first();
             if (!owned) return json({ error: 'not-found' }, 404);
           }
           let bodyEnc = null;
@@ -736,8 +742,8 @@ async function route(request, env) {
             if (!dek) return json({ error: 'locked' }, 409);
             bodyEnc = await encText(dek, String(b.body || '').slice(0, 20000));
           }
-          const res = await env.DB.prepare('UPDATE memos SET title = COALESCE(?, title), body_enc = COALESCE(?, body_enc), case_id = CASE WHEN ? IS NULL THEN case_id ELSE ? END, updated_at = ? WHERE id = ? AND user_id = ?')
-            .bind(b.title === undefined ? null : str(b.title, 160).trim(), bodyEnc, caseId === undefined ? null : String(caseId), caseId === undefined ? null : caseId, now(), id, user.id).run();
+          const res = await env.DB.prepare('UPDATE memos SET title = COALESCE(?, title), body_enc = COALESCE(?, body_enc), case_id = CASE WHEN ? IS NULL THEN case_id ELSE ? END, updated_at = ? WHERE id = ? AND workspace_id = ?')
+            .bind(b.title === undefined ? null : str(b.title, 160).trim(), bodyEnc, caseId === undefined ? null : String(caseId), caseId === undefined ? null : caseId, now(), id, WID).run();
           if (!changed(res)) return json({ error: 'not-found' }, 404);
           await audit(env, user.id, 'memo.update', 'memo', id, Object.keys(b).join(',').slice(0, 80));
           return json({ ok: true });
@@ -745,7 +751,7 @@ async function route(request, env) {
         if (method === 'DELETE') {
           const mw3 = await activeWs(env, user);
           if (!mw3 || !ROLE_WRITE.has(mw3.role)) return json({ error: 'forbidden' }, 403);
-          const res = await env.DB.prepare('DELETE FROM memos WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+          const res = await env.DB.prepare('DELETE FROM memos WHERE id = ? AND workspace_id = ?').bind(id, WID).run();
           if (!changed(res)) return json({ error: 'not-found' }, 404);
           await audit(env, user.id, 'memo.delete', 'memo', id);
           return json({ ok: true });
@@ -755,21 +761,21 @@ async function route(request, env) {
         const b = await body();
         if (!String(b.name || '').trim()) return json({ error: 'missing-name' }, 400);
         const row = { id: uid('cli'), name: String(b.name).trim().slice(0, 120), email: (b.email || '').slice(0, 160), phone: (b.phone || '').slice(0, 40), notes: (b.notes || '').slice(0, 2000) };
-        await env.DB.prepare('INSERT INTO clients (id, user_id, name, email, phone, notes, created_at) VALUES (?,?,?,?,?,?,?)')
-          .bind(row.id, user.id, row.name, row.email, row.phone, row.notes, now()).run();
+        await env.DB.prepare('INSERT INTO clients (id, user_id, name, email, phone, notes, created_at, workspace_id) VALUES (?,?,?,?,?,?,?,?)')
+          .bind(row.id, user.id, row.name, row.email, row.phone, row.notes, now(), WID).run();
         return json({ client: { ...row, user_id: user.id } }, 201);
       }
       if (path.startsWith('/api/clients/')) {
         const id = path.split('/')[3];
         if (method === 'DELETE') {
-          const res = await env.DB.prepare('DELETE FROM clients WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+          const res = await env.DB.prepare('DELETE FROM clients WHERE id = ? AND workspace_id = ?').bind(id, WID).run();
           if (!changed(res)) return json({ error: 'not-found' }, 404);
           return json({ ok: true });
         }
         if (method === 'PATCH') {
           const b = await body();
-          const res = await env.DB.prepare('UPDATE clients SET name = COALESCE(?, name), email = COALESCE(?, email), phone = COALESCE(?, phone), notes = COALESCE(?, notes) WHERE id = ? AND user_id = ?')
-            .bind(b.name ?? null, b.email ?? null, b.phone ?? null, b.notes ?? null, id, user.id).run();
+          const res = await env.DB.prepare('UPDATE clients SET name = COALESCE(?, name), email = COALESCE(?, email), phone = COALESCE(?, phone), notes = COALESCE(?, notes) WHERE id = ? AND workspace_id = ?')
+            .bind(b.name ?? null, b.email ?? null, b.phone ?? null, b.notes ?? null, id, WID).run();
           if (!changed(res)) return json({ error: 'not-found' }, 404);
           return json({ ok: true });
         }
@@ -781,8 +787,8 @@ async function route(request, env) {
         const b = await body();
         if (!String(b.title || '').trim()) return json({ error: 'missing-title' }, 400);
         const row = { id: uid('case'), title: String(b.title).trim().slice(0, 200), client_id: b.client_id || null, status: ['open', 'active', 'closed'].includes(b.status) ? b.status : 'open', matter: (b.matter || '').slice(0, 80), due_at: b.due_at || null, notes: (b.notes || '').slice(0, 4000) };
-        await env.DB.prepare('INSERT INTO cases (id, user_id, client_id, title, status, matter, opened_at, due_at, notes) VALUES (?,?,?,?,?,?,?,?,?)')
-          .bind(row.id, user.id, row.client_id, row.title, row.status, row.matter, now().slice(0, 10), row.due_at, row.notes).run();
+        await env.DB.prepare('INSERT INTO cases (id, user_id, client_id, title, status, matter, opened_at, due_at, notes, workspace_id) VALUES (?,?,?,?,?,?,?,?,?,?)')
+          .bind(row.id, user.id, row.client_id, row.title, row.status, row.matter, now().slice(0, 10), row.due_at, row.notes, WID).run();
         await audit(env, user.id, 'case.create', 'case', row.id, row.title);
         return json({ case: { ...row, opened_at: now().slice(0, 10) } }, 201);
       }
@@ -792,43 +798,43 @@ async function route(request, env) {
         if (parts[4] === 'tasks' && method === 'POST') {
           const b = await body();
           if (!String(b.title || '').trim()) return json({ error: 'missing-title' }, 400);
-          const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND workspace_id = ?').bind(id, WID).first();
           if (!owned) return json({ error: 'not-found' }, 404);
           const row = { id: uid('task'), title: String(b.title).trim().slice(0, 200), due_at: b.due_at || null };
-          await env.DB.prepare('INSERT INTO tasks (id, user_id, case_id, title, done, due_at, created_at) VALUES (?,?,?,?,0,?,?)')
-            .bind(row.id, user.id, id, row.title, row.due_at, now()).run();
+          await env.DB.prepare('INSERT INTO tasks (id, user_id, case_id, title, done, due_at, created_at, workspace_id) VALUES (?,?,?,?,0,?,?,?)')
+            .bind(row.id, user.id, id, row.title, row.due_at, now(), WID).run();
           return json({ task: { ...row, case_id: id, done: 0 } }, 201);
         }
         if (parts[4] === 'shares' && method === 'POST') {
           const sw = await activeWs(env, user);
           if (!sw || !ROLE_WRITE.has(sw.role)) return json({ error: 'forbidden' }, 403);
           const b = await body();
-          const owned = await env.DB.prepare('SELECT id, title FROM cases WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          const owned = await env.DB.prepare('SELECT id, title FROM cases WHERE id = ? AND workspace_id = ?').bind(id, WID).first();
           if (!owned) return json({ error: 'not-found' }, 404);
           const hours = Math.min(24 * 90, Math.max(1, Number(b.hours || 72)));
           const token = randomHex(32);
           const hash = await sha256(token);
           const linkId = uid('shr');
           const exp = new Date(Date.now() + hours * 3600 * 1000).toISOString();
-          await env.DB.prepare('INSERT INTO share_links (id, user_id, case_id, token_hash, created_at, expires_at, revoked_at, visits) VALUES (?,?,?,?,?,?,NULL,0)')
-            .bind(linkId, user.id, id, hash, now(), exp).run();
+          await env.DB.prepare('INSERT INTO share_links (id, user_id, case_id, token_hash, created_at, expires_at, revoked_at, visits, workspace_id) VALUES (?,?,?,?,?,?,NULL,0,?)')
+            .bind(linkId, user.id, id, hash, now(), exp, WID).run();
           await audit(env, user.id, 'share.create', 'case', id, hours + 'h');
           return json({ share: { id: linkId, token, expires_at: exp, url: new URL(request.url).origin + '/share/' + token } }, 201);
         }
         if (method === 'DELETE') {
-          const res = await env.DB.prepare('DELETE FROM cases WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+          const res = await env.DB.prepare('DELETE FROM cases WHERE id = ? AND workspace_id = ?').bind(id, WID).run();
           if (!changed(res)) return json({ error: 'not-found' }, 404);
-          await env.DB.prepare('DELETE FROM tasks WHERE case_id = ? AND user_id = ?').bind(id, user.id).run();
+          await env.DB.prepare('DELETE FROM tasks WHERE case_id = ? AND workspace_id = ?').bind(id, WID).run();
           return json({ ok: true });
         }
         if (method === 'PATCH') {
           const b = await body();
           if (b.client_id) {
-            const ownedClient = await env.DB.prepare('SELECT id FROM clients WHERE id = ? AND user_id = ?').bind(b.client_id, user.id).first();
+            const ownedClient = await env.DB.prepare('SELECT id FROM clients WHERE id = ? AND workspace_id = ?').bind(b.client_id, WID).first();
             if (!ownedClient) return json({ error: 'not-found' }, 404);
           }
-          const res = await env.DB.prepare('UPDATE cases SET title = COALESCE(?, title), status = COALESCE(?, status), due_at = COALESCE(?, due_at), client_id = COALESCE(?, client_id), notes = COALESCE(?, notes) WHERE id = ? AND user_id = ?')
-            .bind(b.title ?? null, b.status ?? null, b.due_at ?? null, b.client_id ?? null, b.notes ?? null, id, user.id).run();
+          const res = await env.DB.prepare('UPDATE cases SET title = COALESCE(?, title), status = COALESCE(?, status), due_at = COALESCE(?, due_at), client_id = COALESCE(?, client_id), notes = COALESCE(?, notes) WHERE id = ? AND workspace_id = ?')
+            .bind(b.title ?? null, b.status ?? null, b.due_at ?? null, b.client_id ?? null, b.notes ?? null, id, WID).run();
           if (!changed(res)) return json({ error: 'not-found' }, 404);
           await audit(env, user.id, 'case.update', 'case', id, Object.keys(b).join(',').slice(0, 80));
           return json({ ok: true });
@@ -839,13 +845,13 @@ async function route(request, env) {
         const id = path.split('/')[3];
         if (method === 'PATCH') {
           const b = await body();
-          const res = await env.DB.prepare('UPDATE tasks SET done = COALESCE(?, done), title = COALESCE(?, title) WHERE id = ? AND user_id = ?')
-            .bind(b.done === undefined ? null : (b.done ? 1 : 0), b.title ?? null, id, user.id).run();
+          const res = await env.DB.prepare('UPDATE tasks SET done = COALESCE(?, done), title = COALESCE(?, title) WHERE id = ? AND workspace_id = ?')
+            .bind(b.done === undefined ? null : (b.done ? 1 : 0), b.title ?? null, id, WID).run();
           if (!changed(res)) return json({ error: 'not-found' }, 404);
           return json({ ok: true });
         }
         if (method === 'DELETE') {
-          const res = await env.DB.prepare('DELETE FROM tasks WHERE id = ? AND user_id = ?').bind(id, user.id).run();
+          const res = await env.DB.prepare('DELETE FROM tasks WHERE id = ? AND workspace_id = ?').bind(id, WID).run();
           if (!changed(res)) return json({ error: 'not-found' }, 404);
           return json({ ok: true });
         }
@@ -890,11 +896,11 @@ async function route(request, env) {
           const b = await body();
           let caseId = b.case_id || null;
           if (caseId) {
-            const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND user_id = ?').bind(caseId, user.id).first();
+            const owned = await env.DB.prepare('SELECT id FROM cases WHERE id = ? AND workspace_id = ?').bind(caseId, WID).first();
             if (!owned) return json({ error: 'not-found' }, 404);
           }
-          const res = await env.DB.prepare('UPDATE documents SET case_id = ?, name = COALESCE(?, name) WHERE id = ? AND user_id = ?')
-            .bind(caseId, b.name ?? null, id, user.id).run();
+          const res = await env.DB.prepare('UPDATE documents SET case_id = ?, name = COALESCE(?, name) WHERE id = ? AND workspace_id = ?')
+            .bind(caseId, b.name ?? null, id, WID).run();
           if (!changed(res)) return json({ error: 'not-found' }, 404);
           return json({ ok: true });
         }
@@ -1022,8 +1028,8 @@ async function route(request, env) {
         if (q) {
           const dekS = await userDek(user);
           const qh = (await sha256(String(q).trim().toLowerCase())).slice(0, 32);
-          await env.DB.prepare('INSERT INTO searches (id, user_id, q, q_hash, results, created_at) VALUES (?,?,?,?,?,?)')
-            .bind(uid('sch'), user.id, await encD(dekS, q), qh, parseInt(b.results || 0, 10) || 0, now()).run();
+          await env.DB.prepare('INSERT INTO searches (id, user_id, q, q_hash, results, created_at, workspace_id) VALUES (?,?,?,?,?,?,?)')
+            .bind(uid('sch'), user.id, await encD(dekS, q), qh, parseInt(b.results || 0, 10) || 0, now(), WID).run();
         }
         return json({ ok: true });
       }
