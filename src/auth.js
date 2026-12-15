@@ -127,3 +127,35 @@ export async function aesDecrypt(key, payload) {
 }
 export const encText = async (dekKey, text) => aesEncrypt(dekKey, new TextEncoder().encode(String(text)));
 export const decText = async (dekKey, payload) => new TextDecoder().decode(await aesDecrypt(dekKey, payload));
+
+/* ---- per-member keypair, so a workspace key can be handed to a member
+   without either side ever seeing the other's password ---- */
+const RSA = { name: 'RSA-OAEP', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' };
+
+export async function newMemberKeypair() {
+  const pair = await crypto.subtle.generateKey(RSA, true, ['encrypt', 'decrypt']);
+  const pub = b64(await crypto.subtle.exportKey('spki', pair.publicKey));
+  const priv = b64(await crypto.subtle.exportKey('pkcs8', pair.privateKey));
+  return { pub, priv };
+}
+
+export async function importMemberPublic(pubB64) {
+  return crypto.subtle.importKey('spki', unb64(pubB64), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+}
+
+export async function importMemberPrivate(privB64) {
+  return crypto.subtle.importKey('pkcs8', unb64(privB64), { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['decrypt']);
+}
+
+/* wrap a workspace key for one member with their public key */
+export async function wrapKeyFor(pubB64, rawKeyBytes) {
+  const pub = await importMemberPublic(pubB64);
+  const ct = await crypto.subtle.encrypt({ name: 'RSA-OAEP' }, pub, rawKeyBytes);
+  return b64(ct);
+}
+
+/* unwrap it again with the member's private key (already unlocked this session) */
+export async function unwrapKeyWith(privKey, wrappedB64) {
+  const raw = await crypto.subtle.decrypt({ name: 'RSA-OAEP' }, privKey, unb64(wrappedB64));
+  return new Uint8Array(raw);
+}

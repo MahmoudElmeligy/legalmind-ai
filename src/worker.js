@@ -1,7 +1,7 @@
 // LegalMind AI — Worker: auth, per-account data in D1, corpus retrieval, analysis.
 import { meta, search, ask, analyze, templateText, compareToTemplate, splitClauses, diffDocuments } from './legal.js';
 import { hashPassword, verifyPassword, sha256, randomToken, sessionCookie, clearCookie, readCookie, validEmail, SESSION_COOKIE, SESSION_DAYS } from './auth.js';
-import { randomHex, deriveKeyFromPassword, deriveSessionKey, newDek, importDek, aesEncrypt, aesDecrypt, encText, decText } from './auth.js';
+import { randomHex, deriveKeyFromPassword, deriveSessionKey, newDek, importDek, aesEncrypt, aesDecrypt, encText, decText, newMemberKeypair, importMemberPrivate, wrapKeyFor, unwrapKeyWith } from './auth.js';
 
 const json = (data, status = 200, headers = {}) =>
   new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers } });
@@ -152,7 +152,7 @@ async function currentUser(request, env) {
   if (!token) return null;
   const hash = await sha256(token);
   const row = await env.DB.prepare(
-    'SELECT u.id, u.email, u.name, u.role, u.enc_salt, u.dek_pw, s.expires_at, s.dek_sess FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'
+    'SELECT u.id, u.email, u.name, u.role, u.enc_salt, u.dek_pw, u.pub_key, u.priv_pw, u.priv_sess, u.active_ws, s.expires_at, s.dek_sess FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'
   ).bind(hash).first();
   if (!row) return null;
   row.__token = token;
@@ -175,6 +175,57 @@ async function startSession(env, user, request, dekRaw) {
   await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, created_at, expires_at, user_agent, dek_sess) VALUES (?,?,?,?,?,?)')
     .bind(hash, user.id, now(), expires, (request.headers.get('User-Agent') || '').slice(0, 180), dekSess).run();
   return token;
+}
+
+/* ---- workspaces: membership, roles, and the shared workspace key ---- */
+const ROLE_WRITE = new Set(['owner', 'admin', 'lawyer']);
+async function membershipOf(env, userId, wsId) {
+  if (!wsId) return null;
+  return env.DB.prepare('SELECT workspace_id, user_id, role, wkey_enc FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND removed_at IS NULL').bind(wsId, userId).first();
+}
+async function personalWs(env, user) {
+  const row = await env.DB.prepare('SELECT id FROM workspaces WHERE owner_user_id = ? ORDER BY created_at ASC').bind(user.id).first();
+  return row ? row.id : null;
+}
+async function activeWs(env, user) {
+  const wanted = user.active_ws || null;
+  let m = wanted ? await membershipOf(env, user.id, wanted) : null;
+  if (!m) {
+    const pid = await personalWs(env, user);
+    m = pid ? await membershipOf(env, user.id, pid) : null;
+  }
+  return m;
+}
+/* the workspace key, unwrapped through the signed-in member's own document key */
+/* the member's private key, unlocked for this session only */
+async function memberPriv(user) {
+  if (!user || !user.priv_sess || !user.__token) return null;
+  try {
+    const sk = await deriveSessionKey(user.__token);
+    const raw = await aesDecrypt(sk, user.priv_sess);
+    return await importMemberPrivate(new TextDecoder().decode(raw));
+  } catch (e) {
+    return null;
+  }
+}
+
+async function wsKey(env, user, membership) {
+  if (!membership) return null;
+  const dek = await userDek(user);
+  if (!dek) return null;
+  if (membership.wkey_enc) {
+    try {
+      const raw = await aesDecrypt(dek, membership.wkey_enc);
+      return await importDek(raw);
+    } catch (e) {
+      return null;
+    }
+  }
+  if (membership.role !== 'owner' && membership.role !== 'admin') return null;
+  const raw = newDek();
+  const wrapped = await aesEncrypt(dek, raw);
+  await env.DB.prepare('UPDATE workspace_members SET wkey_enc = ? WHERE workspace_id = ? AND user_id = ?').bind(wrapped, membership.workspace_id, membership.user_id).run();
+  return importDek(raw);
 }
 
 /* the account's document key, unwrapped from the live session */
@@ -303,6 +354,14 @@ async function route(request, env) {
         await env.DB.prepare('INSERT INTO users (id, email, name, role, password_hash, created_at, enc_salt, dek_pw) VALUES (?,?,?,?,?,?,?,?)')
           .bind(user.id, user.email, user.name, user.role, await hashPassword(String(password)), now(), encSalt, dekPw).run();
         const token = await startSession(env, user, request, dekRaw);
+        try {
+          const kp = await newMemberKeypair();
+          const kekS = await deriveKeyFromPassword(String(password), encSalt);
+          const privPw = await aesEncrypt(kekS, new TextEncoder().encode(kp.priv));
+          const skS = await deriveSessionKey(token);
+          const privSess = await aesEncrypt(skS, new TextEncoder().encode(kp.priv));
+          await env.DB.prepare('UPDATE users SET pub_key = ?, priv_pw = ?, priv_sess = ? WHERE id = ?').bind(kp.pub, privPw, privSess, user.id).run();
+        } catch (e) { /* key provisioning must never block signup */ }
         await audit(env, user.id, 'account.create', 'user', user.id);
         return json({ user: publicUser(user) }, 201, { 'set-cookie': sessionCookie(token) });
       }
@@ -338,6 +397,25 @@ async function route(request, env) {
           dekRaw = null;
         }
         const token = await startSession(env, row, request, dekRaw);
+        try {
+          if (!row.pub_key) {
+            const kp = await newMemberKeypair();
+            const kek2 = await deriveKeyFromPassword(String(password), row.enc_salt || randomHex(16));
+            const privPw = await aesEncrypt(kek2, new TextEncoder().encode(kp.priv));
+            const sk2 = await deriveSessionKey(token);
+            const privSess = await aesEncrypt(sk2, new TextEncoder().encode(kp.priv));
+            await env.DB.prepare('UPDATE users SET pub_key = ?, priv_pw = ?, priv_sess = ? WHERE id = ?').bind(kp.pub, privPw, privSess, row.id).run();
+          } else {
+            const sk3 = await deriveSessionKey(token);
+            const privPw = row.priv_pw;
+            if (privPw) {
+              const kek3 = await deriveKeyFromPassword(String(password), row.enc_salt || '');
+              const privRaw = await aesDecrypt(kek3, privPw);
+              const privSess = await aesEncrypt(sk3, privRaw);
+              await env.DB.prepare('UPDATE users SET priv_sess = ? WHERE id = ?').bind(privSess, row.id).run();
+            }
+          }
+        } catch (e) { /* key provisioning must never block sign-in */ }
         await audit(env, row.id, 'auth.signin', 'user', row.id);
         return json({ user: publicUser(row) }, 200, { 'set-cookie': sessionCookie(token) });
       }
