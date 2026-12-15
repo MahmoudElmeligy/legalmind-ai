@@ -209,3 +209,8 @@ table.tbl tr:hover td{background:#FCFAF3}
 /* privacy modal */
 .modal-back{position:fixed;inset:0;background:rgba(16,24,22,.55);display:flex;align-items:center;justify-content:center;padding:20px;z-index:90}
 .modal-back .card{max-height:86vh;overflow:auto}
+
+/* assistant mode switch */
+.seg{display:inline-flex;background:rgba(0,0,0,.04);border:1px solid var(--line-2,#e3e1d8);border-radius:10px;padding:3px;gap:2px;align-self:flex-start}
+.seg button{border:0;background:transparent;padding:7px 13px;border-radius:8px;font:inherit;font-size:13px;color:var(--muted,#6b6b60);cursor:pointer}
+.seg button.on{background:#fff;color:var(--ink,#1c1c18);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}

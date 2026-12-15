@@ -390,9 +390,44 @@ function bridgeQuery(q) {
   return mapped.join(' ');
 }
 
-export async function ask(env, question, lang = 'ar') {
+const ARTICLE_REF = /(?:المادة|مادة|Article|article)\s*(?:رقم\s*)?[0-9\u0660-\u0669]+/;
+function stripArticleRefs(text) {
+  const parts = String(text).split(/(?<=[.!؟\n])\s+/);
+  return parts.filter((p) => !ARTICLE_REF.test(p)).join(' ').replace(/\s{2,}/g, ' ').trim();
+}
+
+/* open mode: the model answers from general knowledge, with no corpus and no citations */
+export async function askOpen(env, q, lang = 'ar') {
+  const sys = lang === 'en'
+    ? 'You are a general-purpose assistant inside a legal workspace. Answer the question from your own general knowledge in 3 to 6 short, plain sentences. You have no statute text in front of you: do not cite, quote or mention any article number, law number, page or source, and do not attribute a specific rule to a provision. If the question is legal, give general orientation and say the precise rule depends on the applicable statute, which can be checked in the grounded mode. Keep any caveat to one short line.'
+    : 'أنت مساعد عام داخل مساحة عمل قانونية. أجب عن السؤال من معرفتك العامة في ثلاث إلى ست جمل قصيرة وواضحة. لا يوجد أمامك أي نص قانوني: لا تستشهد ولا تقتبس ولا تذكر رقم مادة أو رقم قانون أو صفحة أو مصدرًا، ولا تنسب حكمًا محددًا إلى نص. إذا كان السؤال قانونيًا فاعطِ توجيهًا عامًا وقل إن الحكم الدقيق يعتمد على النص الواجب التطبيق ويمكن التحقق منه في الوضع المستند إلى النصوص. اجعل أي تنبيه سطرًا واحدًا قصيرًا.';
+  const strict = lang === 'en' ? ' Do not write any digit next to the word article.' : ' لا تكتب أي رقم بعد كلمة مادة.';
+  let ai = await aiText(env, [{ role: 'system', content: sys }, { role: 'user', content: q }], 620);
+  let text = String(ai.text || '').trim();
+  if (!text) {
+    return { mode: 'open-error', answer: lang === 'en' ? 'The model did not return an answer. Try again.' : 'لم يُرجع النموذج إجابة. جرّب مرة أخرى.', citations: [] };
+  }
+  if (ARTICLE_REF.test(text)) {
+    const retry = await aiText(env, [{ role: 'system', content: sys + strict }, { role: 'user', content: q }], 620);
+    const t2 = String(retry.text || '').trim();
+    if (t2 && !ARTICLE_REF.test(t2)) {
+      text = t2;
+    } else {
+      text = stripArticleRefs(text);
+      if (!text) {
+        return { mode: 'open', model: ai.model || MODEL, answer: lang === 'en'
+          ? 'The model could not answer without naming an article, so no answer is shown. Try the grounded mode or rephrase the question.'
+          : 'لم يتمكن النموذج من الإجابة دون ذكر رقم مادة، لذلك لا تُعرض إجابة. جرّب الوضع المستند إلى النصوص أو أعد صياغة السؤال.', citations: [] };
+      }
+    }
+  }
+  return { mode: 'open', model: ai.model || MODEL, answer: text, citations: [], retrieved: 0 };
+}
+
+export async function ask(env, question, lang = 'ar', mode = 'grounded') {
   const q = String(question || '').trim();
   if (q.length < 3) return { mode: 'empty', answer: '', citations: [] };
+  if (mode === 'open') return askOpen(env, q, lang);
   let searchQ = q;
   if (lang === 'en') {
     const tr = await aiText(env, [

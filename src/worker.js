@@ -314,7 +314,7 @@ export default {
       if (path === '/api/ask' && method === 'POST') {
         const b = await body();
         if (!b.question || String(b.question).length > 800) return json({ error: 'bad-question' }, 400);
-        const answer = await ask(env, b.question, b.lang === 'en' ? 'en' : 'ar');
+        const answer = await ask(env, b.question, b.lang === 'en' ? 'en' : 'ar', b.mode === 'open' ? 'open' : 'grounded');
         await env.DB.prepare('INSERT INTO searches (id, user_id, q, results, created_at) VALUES (?,?,?,?,?)')
           .bind(uid('sch'), user.id, String(b.question).slice(0, 300), (answer.citations || []).length, now()).run();
         return json(answer);
