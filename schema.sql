@@ -147,3 +147,16 @@ CREATE TABLE IF NOT EXISTS memos (
   updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_memos_user ON memos (user_id, updated_at);
+
+CREATE TABLE IF NOT EXISTS share_links (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  case_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT,
+  visits INTEGER NOT NULL DEFAULT 0,
+  last_visit_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_share_case ON share_links (case_id, user_id);

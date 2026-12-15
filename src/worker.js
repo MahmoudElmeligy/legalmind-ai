@@ -23,6 +23,41 @@ function withSec(res) {
 }
 const clientIp = (request) => request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for') || 'unknown';
 const str = (v, max) => String(v == null ? '' : v).slice(0, max);
+const SHARE_STATUS = { open: ['مفتوحة', 'Open'], active: ['قيد العمل', 'In progress'], closed: ['مغلقة', 'Closed'] };
+function esc2(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch])); }
+function sharePageHtml(view, errorCode) {
+  const head = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow, noarchive"><meta name="referrer" content="no-referrer"><title>LegalMind AI — مشاركة قضية</title><style>
+  :root{--paper:#FCFAF3;--ink:#1B2C26;--muted:#6B7A72;--line:#DED8C8;--brass:#8A6A2F}
+  *{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:"Segoe UI",Tahoma,system-ui,sans-serif;line-height:1.8}
+  .wrap{max-width:680px;margin:0 auto;padding:28px 20px 60px}
+  .brand{font-size:13px;letter-spacing:.12em;color:var(--brass);text-transform:uppercase}
+  h1{font-size:24px;margin:10px 0 4px}
+  .sub{color:var(--muted);font-size:14px}
+  .card{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-top:18px}
+  .row{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:15px}
+  .row:last-child{border-bottom:0}
+  .k{color:var(--muted);font-size:13px}
+  .note{font-size:13px;color:var(--muted);margin-top:16px}
+  .bad{background:#FBEDEA;border-color:#E4B4A8}
+  </style></head><body><div class="wrap"><div class="brand">LegalMind AI</div>`;
+  if (!view) {
+    const msg = errorCode === 'expired' ? 'انتهت صلاحية هذا الرابط.' : 'هذا الرابط غير صالح أو تم إلغاؤه.';
+    return `${head}<h1>${esc2(msg)}</h1><p class="sub">اطلب من المحامي المسؤول رابطًا جديدًا إن كنت تحتاجه.</p><div class="card note">هذه الصفحة لا تعرض أي بيانات عن أي قضية.</div></div></body></html>`;
+  }
+  const st = SHARE_STATUS[view.status] || [view.status || '', view.status || ''];
+  return `${head}<h1>${esc2(view.title)}</h1><p class="sub">صفحة مشاركة للقراءة فقط، تُنشئها الجهة القانونية المسؤولة عن القضية.</p>
+  <div class="card">
+    <div class="row"><span class="k">الحالة</span><span>${esc2(st[0])}</span></div>
+    ${view.client_name ? `<div class="row"><span class="k">العميل</span><span>${esc2(view.client_name)}</span></div>` : ''}
+    ${view.matter ? `<div class="row"><span class="k">نوع المسألة</span><span>${esc2(view.matter)}</span></div>` : ''}
+    ${view.due_at ? `<div class="row"><span class="k">أقرب موعد</span><span>${esc2(view.due_at)}</span></div>` : ''}
+    <div class="row"><span class="k">عدد المستندات في القضية</span><span>${esc2(String(view.document_count))}</span></div>
+    <div class="row"><span class="k">الرابط صالح حتى</span><span>${esc2(String(view.expires_at).replace('T', ' ').slice(0, 16))}</span></div>
+  </div>
+  <p class="note">هذه الصفحة تعرض بيانات القضية فقط. لا تعرض نصوص المستندات ولا أسماءها، ولا أي قضية أو عميل آخر، ولا يمكن التعديل من هنا. لإيقاف المشاركة يلغي المحامي الرابط فيُغلق فورًا.</p>
+  </div></body></html>`;
+}
+
 async function audit(env, userId, action, targetType, targetId, meta) {
   try {
     await env.DB.prepare('INSERT INTO audit_log (id, user_id, ts, action, target_type, target_id, meta) VALUES (?,?,?,?,?,?,?)')
@@ -295,6 +330,33 @@ async function route(request, env) {
         return json({ ok: true }, 200, { 'set-cookie': clearCookie() });
       }
 
+      /* ---- public, signed-out case share (no session, no other data) ---- */
+      if (path.startsWith('/share/') || path.startsWith('/api/public/case/')) {
+        const raw = decodeURIComponent((path.split('/')[path.startsWith('/share/') ? 2 : 4] || '').trim());
+        const wantsJson = path.startsWith('/api/public/');
+        const denied = (msg, code) => (wantsJson
+          ? json({ error: msg }, code, { 'cache-control': 'no-store', 'x-robots-tag': 'noindex' })
+          : new Response(sharePageHtml(null, msg), { status: code, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' } }));
+        if (!/^[a-f0-9]{64}$/.test(raw)) return denied('not-found', 404);
+        const limited = await tooMany(env, 'share:' + clientIp(request), 120, 600);
+        if (limited) return denied('too-many-requests', 429);
+        const hash = await sha256(raw);
+        const link = await env.DB.prepare('SELECT id, user_id, case_id, expires_at, revoked_at FROM share_links WHERE token_hash = ?').bind(hash).first();
+        if (!link || link.revoked_at) return denied('not-found', 404);
+        if (String(link.expires_at) <= now()) return denied('expired', 410);
+        const row = await env.DB.prepare('SELECT c.title, c.status, c.matter, c.due_at, c.opened_at, cl.name AS client_name FROM cases c LEFT JOIN clients cl ON cl.id = c.client_id WHERE c.id = ? AND c.user_id = ?').bind(link.case_id, link.user_id).first();
+        if (!row) return denied('not-found', 404);
+        const counts = await env.DB.prepare('SELECT count(*) AS n FROM documents WHERE case_id = ? AND user_id = ?').bind(link.case_id, link.user_id).first();
+        await env.DB.prepare('UPDATE share_links SET visits = visits + 1, last_visit_at = ? WHERE id = ?').bind(now(), link.id).run();
+        const view = {
+          title: row.title, status: row.status, matter: row.matter, due_at: row.due_at, opened_at: row.opened_at,
+          client_name: row.client_name || null, document_count: (counts && counts.n) || 0,
+          expires_at: link.expires_at,
+        };
+        if (wantsJson) return json({ share: view }, 200, { 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });
+        return new Response(sharePageHtml(view, null), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex', 'referrer-policy': 'no-referrer' } });
+      }
+
       /* ---- static assets are served before any session check ---- */
       if (!path.startsWith('/api/')) {
         if (env && env.ASSETS) return env.ASSETS.fetch(request);
@@ -312,7 +374,7 @@ async function route(request, env) {
       if (path === '/api/me' && method === 'DELETE') {
         const admins = await env.DB.prepare("SELECT count(*) AS n FROM users WHERE role = 'admin'").first();
         if (user.role === 'admin' && ((admins && admins.n) || 0) <= 1) return json({ error: 'last-admin' }, 409);
-        for (const table of ['findings', 'analyses', 'documents', 'tasks', 'cases', 'clients', 'searches', 'sessions', 'audit_log', 'memos']) {
+        for (const table of ['findings', 'analyses', 'documents', 'tasks', 'cases', 'clients', 'searches', 'sessions', 'audit_log', 'memos', 'share_links']) {
           await env.DB.prepare('DELETE FROM ' + table + ' WHERE user_id = ?').bind(user.id).run();
         }
         await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(user.id).run();
@@ -326,6 +388,17 @@ async function route(request, env) {
       if (path === '/api/workspace') return json(await workspace(env, user));
       if (path === '/api/analytics') return json(await analytics(env, user));
 
+      if (path === '/api/shares' && method === 'GET') {
+        const rows = await env.DB.prepare('SELECT s.id, s.case_id, s.created_at, s.expires_at, s.revoked_at, s.visits, s.last_visit_at, c.title AS case_title FROM share_links s LEFT JOIN cases c ON c.id = s.case_id WHERE s.user_id = ? ORDER BY s.created_at DESC LIMIT 100').bind(user.id).all();
+        return json({ shares: rows.results || [] });
+      }
+      if (path.startsWith('/api/shares/') && method === 'DELETE') {
+        const sid = path.split('/')[3];
+        const res = await env.DB.prepare('UPDATE share_links SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at IS NULL').bind(now(), sid, user.id).run();
+        if (!changed(res)) return json({ error: 'not-found' }, 404);
+        await audit(env, user.id, 'share.revoke', 'share', sid);
+        return json({ ok: true });
+      }
       if (path === '/api/memos' && method === 'GET') {
         const rows = await env.DB.prepare('SELECT id, title, case_id, created_at, updated_at FROM memos WHERE user_id = ? ORDER BY updated_at DESC LIMIT 200').bind(user.id).all();
         return json({ memos: rows.results || [] });
@@ -434,6 +507,20 @@ async function route(request, env) {
           await env.DB.prepare('INSERT INTO tasks (id, user_id, case_id, title, done, due_at, created_at) VALUES (?,?,?,?,0,?,?)')
             .bind(row.id, user.id, id, row.title, row.due_at, now()).run();
           return json({ task: { ...row, case_id: id, done: 0 } }, 201);
+        }
+        if (parts[4] === 'shares' && method === 'POST') {
+          const b = await body();
+          const owned = await env.DB.prepare('SELECT id, title FROM cases WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+          if (!owned) return json({ error: 'not-found' }, 404);
+          const hours = Math.min(24 * 90, Math.max(1, Number(b.hours || 72)));
+          const token = randomHex(32);
+          const hash = await sha256(token);
+          const linkId = uid('shr');
+          const exp = new Date(Date.now() + hours * 3600 * 1000).toISOString();
+          await env.DB.prepare('INSERT INTO share_links (id, user_id, case_id, token_hash, created_at, expires_at, revoked_at, visits) VALUES (?,?,?,?,?,?,NULL,0)')
+            .bind(linkId, user.id, id, hash, now(), exp).run();
+          await audit(env, user.id, 'share.create', 'case', id, hours + 'h');
+          return json({ share: { id: linkId, token, expires_at: exp, url: new URL(request.url).origin + '/share/' + token } }, 201);
         }
         if (method === 'DELETE') {
           const res = await env.DB.prepare('DELETE FROM cases WHERE id = ? AND user_id = ?').bind(id, user.id).run();

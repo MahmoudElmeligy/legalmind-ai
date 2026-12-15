@@ -1272,6 +1272,23 @@ async function renderCaseDetail(id) {
           </div>
         </div>
       </div>
+      <div class="card" id="shareCard">
+        <div class="card-head"><h2>${pick('رابط مشاركة للعميل', 'Client share link')}</h2>
+          <div class="hint">${pick('قراءة فقط، لصلاحية محددة، ويمكن إلغاؤه فورًا.', 'Read-only, expires on a set date, and revocable immediately.')}</div></div>
+        <div class="card-pad stack" style="gap:10px">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <select class="select" id="shareHours" style="width:auto">
+              <option value="24">${pick('٢٤ ساعة', '24 hours')}</option>
+              <option value="72" selected>${pick('٣ أيام', '3 days')}</option>
+              <option value="168">${pick('أسبوع', '1 week')}</option>
+              <option value="720">${pick('٣٠ يومًا', '30 days')}</option>
+            </select>
+            <button class="btn primary sm" id="shareCreate">${pick('إنشاء رابط', 'Create link')}</button>
+            <span class="tiny muted">${pick('يعرض بيانات القضية فقط: لا نصوص مستندات ولا أسماء ملفات ولا قضايا أخرى.', 'Shows case details only: no document text, no file names, no other cases.')}</span>
+          </div>
+          <div id="shareOut" class="stack" style="gap:8px"></div>
+        </div>
+      </div>
       <div class="card">
         <div class="card-head"><h2>${t('timeline')}</h2></div>
         <div class="card-pad timeline">
@@ -1285,6 +1302,35 @@ async function renderCaseDetail(id) {
   $('#cStatus').addEventListener('change', async (e) => { await api('/api/cases/' + id, { method: 'PATCH', body: { status: e.target.value } }); await refreshWorkspace(); renderCaseDetail(id); });
   $('#delCase').addEventListener('click', async () => { if (!confirm(t('confirm_delete'))) return; await api('/api/cases/' + id, { method: 'DELETE' }); await refreshWorkspace(); OPEN_CASE = null; renderCases(); });
   $$('[data-task]').forEach((cb) => cb.addEventListener('change', async () => { await api('/api/tasks/' + cb.dataset.task, { method: 'PATCH', body: { done: cb.checked } }); await refreshWorkspace(); renderCaseDetail(id); }));
+  const shareOut = document.getElementById('shareOut');
+  const shareRow = (sh) => `<div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:8px">
+      <span class="tiny">${esc(pick('ينتهي', 'expires'))} <span class="mono">${esc(String(sh.expires_at || '').replace('T', ' ').slice(0, 16))}</span> · ${num(sh.visits || 0)} ${pick('زيارة', 'visits')}</span>
+      <span class="row" style="gap:6px">
+        ${sh.revoked_at ? `<span class="chip high">${pick('ملغى', 'revoked')}</span>` : `<button class="btn ghost sm" data-revoke="${sh.id}">${pick('إلغاء', 'Revoke')}</button>`}
+      </span>
+    </div>`;
+  const loadShares = async () => {
+    if (!shareOut) return;
+    const data = await api('/api/shares');
+    const mine = (data.shares || []).filter((sh) => sh.case_id === id);
+    shareOut.innerHTML = mine.map(shareRow).join('') || `<div class="tiny muted">${pick('لا روابط لهذه القضية بعد.', 'No links for this case yet.')}</div>`;
+    $$('[data-revoke]').forEach((b) => b.addEventListener('click', async () => {
+      await api('/api/shares/' + b.dataset.revoke, { method: 'DELETE' }).catch(() => {});
+      toast(pick('أُلغي الرابط', 'Link revoked'));
+      loadShares();
+    }));
+  };
+  loadShares();
+  const shareCreate = document.getElementById('shareCreate');
+  if (shareCreate) shareCreate.addEventListener('click', async () => {
+    const hours = Number(document.getElementById('shareHours').value || 72);
+    const r = await api('/api/cases/' + id + '/shares', { method: 'POST', body: { hours } });
+    const url = r.share.url;
+    try { await navigator.clipboard.writeText(url); } catch (e) { /* clipboard may be blocked */ }
+    shareOut.insertAdjacentHTML('afterbegin', `<div class="card" style="background:var(--paper-2);padding:10px 12px"><div class="tiny">${pick('الرابط (نُسخ إن أمكن):', 'Link (copied if allowed):')}</div><div class="mono tiny" style="word-break:break-all">${esc(url)}</div></div>`);
+    toast(pick('أُنشئ الرابط', 'Link created'));
+    loadShares();
+  });
   $('#addTask').addEventListener('click', async () => {
     const v = $('#newTask').value.trim(); if (!v) return;
     await api(`/api/cases/${id}/tasks`, { method: 'POST', body: { title: v } }); await refreshWorkspace(); renderCaseDetail(id);
