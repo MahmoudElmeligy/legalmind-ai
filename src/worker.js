@@ -146,7 +146,7 @@ export default {
       const user = await currentUser(request, env);
       if (!user) return json({ error: 'unauthorized' }, 401);
 
-      if (path === '/api/me') return json({ user: publicUser(user) });
+      if (path === '/api/me' && method === 'GET') return json({ user: publicUser(user) });
       if (path === '/api/me' && method === 'DELETE') {
         const admins = await env.DB.prepare("SELECT count(*) AS n FROM users WHERE role = 'admin'").first();
         if (user.role === 'admin' && ((admins && admins.n) || 0) <= 1) return json({ error: 'last-admin' }, 409);
