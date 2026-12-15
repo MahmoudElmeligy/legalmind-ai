@@ -1,0 +1,21 @@
+{
+  "name": "legalmind-ai",
+  "version": "1.0.0",
+  "description": "LegalMind AI — source-cited legal research demo (Cloudflare Worker + Workers AI)",
+  "main": "index.js",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev",
+    "corpus": "node scripts/build-corpus.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "pdfjs-dist": "^4.10.38"
+  },
+  "devDependencies": {
+    "wrangler": "^3.114.17"
+  },
+  "private": true
+}
