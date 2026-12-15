@@ -106,3 +106,22 @@ CREATE TABLE IF NOT EXISTS searches (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_searches_user ON searches(user_id);
+
+-- rate limiting and sign-in lockout (used by src/worker.js)
+CREATE TABLE IF NOT EXISTS rate_limits (
+  key TEXT PRIMARY KEY,
+  window_start INTEGER NOT NULL,
+  count INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS login_failures (
+  key TEXT PRIMARY KEY,
+  count INTEGER NOT NULL,
+  first_at INTEGER NOT NULL,
+  locked_until INTEGER
+);
+
+-- encryption at rest: per-account data key, wrapped by a password-derived key and by each session
+ALTER TABLE users ADD COLUMN enc_salt TEXT;
+ALTER TABLE users ADD COLUMN dek_pw TEXT;
+ALTER TABLE sessions ADD COLUMN dek_sess TEXT;
+ALTER TABLE documents ADD COLUMN text_enc TEXT;

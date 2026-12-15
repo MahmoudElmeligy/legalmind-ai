@@ -71,3 +71,59 @@ export function readCookie(request, name) {
 export function validEmail(email) {
   return /^[^@\s]+@[^@\s.]+\.[^@\s]{2,}$/.test(String(email || '').trim());
 }
+
+function hexToB64(hex) {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
+  return b64(bytes.buffer);
+}
+
+/* ------------------------------------------------------------------ encryption at rest */
+const b64 = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0));
+
+export function randomHex(bytes = 16) {
+  const a = new Uint8Array(bytes);
+  crypto.getRandomValues(a);
+  return toHex(a.buffer);
+}
+export async function deriveKeyFromPassword(password, saltHex) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(password)), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', salt: unb64(hexToB64(saltHex)), iterations: 100000, hash: 'SHA-256' },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+  );
+}
+export async function deriveSessionKey(token) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(token)), 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: new TextEncoder().encode('legalmind-dek'), info: new TextEncoder().encode('session') },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+  );
+}
+export function newDek() {
+  const raw = new Uint8Array(32);
+  crypto.getRandomValues(raw);
+  return raw;
+}
+export async function importDek(raw) {
+  return crypto.subtle.importKey('raw', raw, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+export async function aesEncrypt(key, bytes) {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes);
+  const out = new Uint8Array(iv.length + ct.byteLength);
+  out.set(iv, 0);
+  out.set(new Uint8Array(ct), iv.length);
+  return b64(out.buffer);
+}
+export async function aesDecrypt(key, payload) {
+  const all = unb64(payload);
+  const iv = all.slice(0, 12);
+  const ct = all.slice(12);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+  return new Uint8Array(pt);
+}
+export const encText = async (dekKey, text) => aesEncrypt(dekKey, new TextEncoder().encode(String(text)));
+export const decText = async (dekKey, payload) => new TextDecoder().decode(await aesDecrypt(dekKey, payload));

@@ -214,3 +214,47 @@ table.tbl tr:hover td{background:#FCFAF3}
 .seg{display:inline-flex;background:rgba(0,0,0,.04);border:1px solid var(--line-2,#e3e1d8);border-radius:10px;padding:3px;gap:2px;align-self:flex-start}
 .seg button{border:0;background:transparent;padding:7px 13px;border-radius:8px;font:inherit;font-size:13px;color:var(--muted,#6b6b60);cursor:pointer}
 .seg button.on{background:#fff;color:var(--ink,#1c1c18);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+
+/* ---------- dark theme ---------- */
+html[data-theme="dark"]{
+  --paper:#0E1512; --paper-2:#131D18; --card:#16211C; --ink:#EAF0EC; --ink-2:#C2D0C9;
+  --muted:#94A49C; --line:#24322C; --line-2:#31423B;
+  --deep:#0A110E; --deep-2:#0D1714; --brass:#D2A469; --brass-2:#E0BB86; --brass-soft:#2A2318;
+  --ok:#7FBF9A; --warn:#E0B070; --danger:#E79085; --info:#93B4D2;
+  --shadow:0 1px 2px rgba(0,0,0,.5), 0 18px 36px -26px rgba(0,0,0,.85);
+}
+html[data-theme="dark"] body{background-image:radial-gradient(1200px 600px at 100% -10%, #16251E 0%, transparent 60%)}
+html[data-theme="dark"] .seg button.on{background:#20302A;color:var(--ink)}
+html[data-theme="dark"] .legal-quote{background:rgba(255,255,255,.03)}
+html[data-theme="dark"] .cite-card{background:var(--paper-2)}
+html[data-theme="dark"] img,html[data-theme="dark"] svg{color-scheme:dark}
+html{color-scheme:light}
+html[data-theme="dark"]{color-scheme:dark}
+
+/* theme toggle + credit */
+.theme-btn{width:34px;height:34px;border-radius:9px;border:1px solid var(--line);background:var(--card);color:var(--ink-2);display:grid;place-items:center;cursor:pointer}
+.theme-btn:hover{border-color:var(--line-2)}
+.credit{margin-top:8px;font-size:11.5px;color:#9DB0A9}
+.credit a{color:#C79A5B;text-decoration:none}
+.credit a:hover{text-decoration:underline}
+.auth-credit{margin-top:10px;font-size:12px;color:var(--muted);text-align:center}
+.auth-credit a{color:var(--brass)}
+
+html[data-theme="dark"] .topbar{background:rgba(18,27,23,.82)}
+html[data-theme="dark"] .btn:hover{background:#1D2A24}
+html[data-theme="dark"] .btn.ghost:hover{background:#1B2721}
+html[data-theme="dark"] .mode-note{background:#141F1A;border-color:var(--line)}
+html[data-theme="dark"] .sugg button{background:var(--card);border-color:var(--line-2)}
+html[data-theme="dark"] .input,html[data-theme="dark"] .select,html[data-theme="dark"] .textarea{background:#101A16;border-color:var(--line-2);color:var(--ink)}
+html[data-theme="dark"] .tbl th{background:#131D18;color:var(--ink-2)}
+html[data-theme="dark"] .chip{background:#1C2822;border-color:var(--line-2)}
+html[data-theme="dark"] .modal-back{background:rgba(0,0,0,.66)}
+html[data-theme="dark"] .drop{background:#101A16;border-color:var(--line-2)}
+html[data-theme="dark"] .drop.over{background:#16241D;border-color:var(--brass)}
+html[data-theme="dark"] .drop p,html[data-theme="dark"] .drop .tiny{color:var(--ink-2)}
+html[data-theme="dark"] .skel{background:#1B2621}
+html[data-theme="dark"] .cite-card{background:var(--paper-2);border-color:var(--line)}
+html[data-theme="dark"] .legal-quote{background:#101A16;border-color:var(--line)}
+.top-strip{padding:6px 30px;font-size:11.5px;letter-spacing:.02em;color:var(--muted);background:var(--paper-2);border-bottom:1px solid var(--line);text-align:center}
+.top-strip a{color:var(--brass);text-decoration:none}
+.top-strip a:hover{text-decoration:underline}

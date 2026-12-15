@@ -129,6 +129,22 @@ const pick = (ar, en) => (isAR() ? ar : en);
 const roleLabel = (r) => t('role_' + r);
 let ASK_MODE = 'grounded';
 
+/* ------------------------------------------------------------------ theme */
+const PORTFOLIO = 'https://mahmoud-elmeligy.awel-shoghlana.workers.dev';
+function applyTheme(mode) { document.documentElement.dataset.theme = mode === 'dark' ? 'dark' : 'light'; }
+function initTheme() {
+  let saved = null;
+  try { saved = localStorage.getItem('lm.theme'); } catch (e) {}
+  const sys = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  applyTheme(saved || sys);
+}
+function toggleTheme() {
+  const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  try { localStorage.setItem('lm.theme', next); } catch (e) {}
+  applyTheme(next);
+  render();
+}
+
 /* ------------------------------------------------------------------ state */
 let ME = null;
 let WS = { clients: [], cases: [], documents: [], searches: [], tasks: [] };
@@ -233,13 +249,15 @@ function renderShell(inner) {
               </button>`).join('')}
           </nav>
         </div>`).join('')}
-      <div class="side-foot"><strong>LegalMind AI</strong><br>${t('not_advice')}<div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap"><button class="btn ghost sm" id="privacyBtn">${pick('الخصوصية والبيانات','Privacy & data')}</button><button class="btn ghost sm" id="deleteAccount">${pick('حذف حسابي','Delete my account')}</button></div></div>
+      <div class="side-foot"><strong>LegalMind AI</strong><br>${t('not_advice')}<div class="row" style="margin-top:10px;gap:6px;flex-wrap:wrap"><button class="btn ghost sm" id="privacyBtn">${pick('الخصوصية والبيانات','Privacy & data')}</button><button class="btn ghost sm" id="deleteAccount">${pick('حذف حسابي','Delete my account')}</button></div><div class="credit">${pick('تطوير <a href="' + PORTFOLIO + '" target="_blank" rel="noopener">المهندس محمود المليجي</a>', 'Developed by <a href="' + PORTFOLIO + '" target="_blank" rel="noopener">Eng. Mahmoud Elmeligy</a>')}</div></div>
     </aside>
     <div class="main">
+      <div class="top-strip">${pick('تطوير <a href="' + PORTFOLIO + '" target="_blank" rel="noopener">المهندس محمود المليجي</a>', 'Developed by <a href="' + PORTFOLIO + '" target="_blank" rel="noopener">Eng. Mahmoud Elmeligy</a>')}</div>
       <header class="topbar">
         <button class="menu-btn" id="menuBtn">${icon('menu')}</button>
         <div><h1>${t(ROUTE)}</h1><div class="sub">${subtitle(ROUTE)}</div></div>
         <div class="topbar-spacer"></div>
+        <button class="theme-btn" id="themeBtn" title="${pick('الوضع الليلي', 'Dark mode')}" aria-label="${pick('تبديل الوضع الليلي', 'Toggle dark mode')}">${document.documentElement.dataset.theme === 'dark' ? '☀' : '☾'}</button>
         <div class="lang-switch">
           <button class="${isAR() ? 'on' : ''}" data-lang="ar">ع</button>
           <button class="${isAR() ? '' : 'on'}" data-lang="en">EN</button>
@@ -259,6 +277,7 @@ function renderShell(inner) {
     ME = null; WS = { clients: [], cases: [], documents: [], searches: [], tasks: [] }; ANA = null; render();
   });
   $('#menuBtn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+  $('#themeBtn')?.addEventListener('click', toggleTheme);
   $('#privacyBtn').addEventListener('click', showPrivacy);
   $('#deleteAccount').addEventListener('click', deleteAccount);
 }
@@ -312,6 +331,7 @@ function renderAuth() {
   const su = AUTH_MODE === 'signup';
   $('#app').className = 'auth-root';
   $('#app').innerHTML = `
+    <div class="top-strip">${pick('تطوير <a href="' + PORTFOLIO + '" target="_blank" rel="noopener">المهندس محمود المليجي</a>', 'Developed by <a href="' + PORTFOLIO + '" target="_blank" rel="noopener">Eng. Mahmoud Elmeligy</a>')}</div>
     <div class="auth">
       <section class="auth-side">
         <div class="brand">
@@ -342,6 +362,7 @@ function renderAuth() {
           <button class="btn ghost" id="aSwitch" style="justify-content:center">${su ? t('to_signin') : t('to_signup')}</button>
           <div class="tiny muted" style="text-align:center">${t('passwords_note')}</div>
           <div class="tiny muted" style="text-align:center">${t('not_advice')}</div>
+          <div class="auth-credit">${pick('تطوير <a href="' + PORTFOLIO + '" target="_blank" rel="noopener">المهندس محمود المليجي</a>', 'Developed by <a href="' + PORTFOLIO + '" target="_blank" rel="noopener">Eng. Mahmoud Elmeligy</a>')}</div>
         </div>
       </section>
     </div>`;
@@ -1151,4 +1172,5 @@ async function render() {
   }
 }
 window.addEventListener('hashchange', () => { ROUTE = location.hash.replace('#/', '') || 'assistant'; render(); });
+initTheme();
 render();
