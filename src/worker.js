@@ -547,11 +547,12 @@ async function route(request, env) {
         const m = await activeWs(env, user);
         if (!m) return json({ error: 'no-workspace' }, 409);
         await handoffKeys(env, user, m);
-        const ws = await env.DB.prepare('SELECT id, name, owner_user_id, created_at FROM workspaces WHERE id = ?').bind(m.workspace_id).first();
+        const ws = await env.DB.prepare('SELECT id, name, owner_user_id, created_at, rotation_state, rotation_cursor, rotation_total FROM workspaces WHERE id = ?').bind(m.workspace_id).first();
         const members = await env.DB.prepare('SELECT m.user_id, m.role, m.joined_at, m.wkey_enc, u.name, u.email FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? AND m.removed_at IS NULL ORDER BY m.joined_at ASC').bind(m.workspace_id).all();
         const invites = await env.DB.prepare('SELECT id, email, role, expires_at, accepted_at FROM workspace_invites WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 50').bind(m.workspace_id).all();
         return json({
           workspace: ws ? { id: ws.id, name: ws.name, owner_user_id: ws.owner_user_id } : null,
+          rotation: ws ? { state: ws.rotation_state || null, cursor: ws.rotation_cursor || null, total: ws.rotation_total || 0 } : null,
           me: { role: m.role, user_id: user.id },
           members: (members.results || []).map((x) => ({ user_id: x.user_id, name: x.name, email: x.email, role: x.role, joined_at: x.joined_at, key_ready: !!x.wkey_enc })),
           invites: invites.results || [],
@@ -574,6 +575,21 @@ async function route(request, env) {
         await audit(env, user.id, 'team.invite', 'workspace', m.workspace_id, email + ' ' + role);
         return json({ invite: { id, email, role, expires_at: exp, token, url: new URL(request.url).origin + '/?invite=' + token } }, 201);
       }
+      if (path.startsWith('/api/team/members/') && method === 'PATCH') {
+        const m = await activeWs(env, user);
+        if (!m) return json({ error: 'no-workspace' }, 409);
+        if (m.role !== 'owner' && m.role !== 'admin') return json({ error: 'forbidden' }, 403);
+        const targetId = path.split('/')[4];
+        const b = await body();
+        const role = ['admin', 'lawyer', 'viewer'].includes(b.role) ? b.role : null;
+        if (!role) return json({ error: 'bad-role' }, 400);
+        const target = await env.DB.prepare('SELECT user_id, role FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND removed_at IS NULL').bind(m.workspace_id, targetId).first();
+        if (!target) return json({ error: 'not-found' }, 404);
+        if (target.role === 'owner') return json({ error: 'cannot-change-owner' }, 409);
+        await env.DB.prepare('UPDATE workspace_members SET role = ? WHERE workspace_id = ? AND user_id = ?').bind(role, m.workspace_id, targetId).run();
+        await audit(env, user.id, 'team.role', 'workspace', m.workspace_id, targetId + ' -> ' + role);
+        return json({ ok: true, role });
+      }
       if (path.startsWith('/api/team/members/') && method === 'DELETE') {
         const m = await activeWs(env, user);
         if (!m) return json({ error: 'no-workspace' }, 409);
@@ -582,47 +598,71 @@ async function route(request, env) {
         const target = await env.DB.prepare('SELECT user_id, role FROM workspace_members WHERE workspace_id = ? AND user_id = ? AND removed_at IS NULL').bind(m.workspace_id, targetId).first();
         if (!target) return json({ error: 'not-found' }, 404);
         if (target.role === 'owner') return json({ error: 'cannot-remove-owner' }, 409);
-        // 1. mark the workspace as rotating, so nothing looks finished while the pass runs
-        await env.DB.prepare('UPDATE workspaces SET rotation_state = ? WHERE id = ?').bind('rotating', m.workspace_id).run();
-        // 2. drop the member immediately: they lose access to the workspace on their next request
+        // 1. cut access now, and start a re-keying pass that runs in chunks
         await env.DB.prepare('UPDATE workspace_members SET removed_at = ?, wkey_enc = NULL WHERE workspace_id = ? AND user_id = ?').bind(now(), m.workspace_id, targetId).run();
-        // 3. rotate the workspace key and re-encrypt every document in the workspace
         const priv = await memberPriv(user);
         const mine = await env.DB.prepare('SELECT wkey_enc FROM workspace_members WHERE workspace_id = ? AND user_id = ?').bind(m.workspace_id, user.id).first();
-        if (!priv || !mine || !mine.wkey_enc) {
-          await env.DB.prepare('UPDATE workspaces SET rotation_state = ? WHERE id = ?').bind('rotation-failed-no-key', m.workspace_id).run();
+        if (!priv || !mine || !mine.wkey_enc || !user.pub_key) {
+          await env.DB.prepare('UPDATE workspaces SET rotation_state = ? WHERE id = ?').bind('failed:no-key', m.workspace_id).run();
           return json({ error: 'rotation-failed', detail: 'owner-key-unavailable' }, 409);
         }
-        let oldRaw;
-        try { oldRaw = await unwrapKeyWith(priv, mine.wkey_enc); } catch (e) { return json({ error: 'rotation-failed', detail: 'unwrap' }, 409); }
-        const oldKey = await importDek(oldRaw);
         const newRaw = crypto.getRandomValues(new Uint8Array(32));
-        const newKey = await importDek(newRaw);
-        const docs = await env.DB.prepare('SELECT id, text_enc FROM documents WHERE workspace_id = ?').bind(m.workspace_id).all();
-        let rotated = 0; const failed = [];
-        for (const d of docs.results || []) {
-          if (!d.text_enc) { rotated += 1; continue; }
-          try {
-            const plain = await decText(oldKey, d.text_enc);
-            const re = await encText(newKey, plain);
-            await env.DB.prepare('UPDATE documents SET text_enc = ? WHERE id = ? AND workspace_id = ?').bind(re, d.id, m.workspace_id).run();
-            rotated += 1;
-          } catch (e) { failed.push(d.id); }
-        }
-        if (failed.length) {
-          await env.DB.prepare('UPDATE workspaces SET rotation_state = ? WHERE id = ?').bind('rotation-failed:' + failed.length, m.workspace_id).run();
-          return json({ error: 'rotation-incomplete', failed: failed.length, rotated }, 409);
-        }
-        // 4. wrap the new key for the remaining members, and only then call the removal complete
-        const remaining = await env.DB.prepare("SELECT m.user_id, u.pub_key FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? AND m.removed_at IS NULL AND u.pub_key IS NOT NULL").bind(m.workspace_id).all();
-        for (const row of remaining.results || []) {
-          const wrapped = await wrapKeyFor(row.pub_key, newRaw);
-          await env.DB.prepare('UPDATE workspace_members SET wkey_enc = ? WHERE workspace_id = ? AND user_id = ?').bind(wrapped, m.workspace_id, row.user_id).run();
-        }
-        await env.DB.prepare('UPDATE workspaces SET rotation_state = NULL WHERE id = ?').bind(m.workspace_id).run();
-        await audit(env, user.id, 'team.remove', 'workspace', m.workspace_id, targetId + ' rotated ' + rotated + ' documents');
-        return json({ ok: true, rotated, failed: 0 });
+        const newWrappedForOwner = await wrapKeyFor(user.pub_key, newRaw);
+        const total = await env.DB.prepare('SELECT count(*) AS n FROM documents WHERE workspace_id = ?').bind(m.workspace_id).first();
+        await env.DB.prepare("UPDATE workspaces SET rotation_state = 'rotating', rotation_new_key = ?, rotation_cursor = '', rotation_total = ? WHERE id = ?")
+          .bind(newWrappedForOwner, (total && total.n) || 0, m.workspace_id).run();
+        await audit(env, user.id, 'team.remove', 'workspace', m.workspace_id, targetId + ' re-keying ' + ((total && total.n) || 0) + ' documents');
+        return json({ ok: true, removed: targetId, rotation: { state: 'rotating', total: (total && total.n) || 0, done: 0 } });
       }
+      if (path === '/api/team/rotation/step' && method === 'POST') {
+        const m = await activeWs(env, user);
+        if (!m) return json({ error: 'no-workspace' }, 409);
+        if (m.role !== 'owner' && m.role !== 'admin') return json({ error: 'forbidden' }, 403);
+        const ws = await env.DB.prepare('SELECT rotation_state, rotation_new_key, rotation_cursor, rotation_total FROM workspaces WHERE id = ?').bind(m.workspace_id).first();
+        if (!ws || ws.rotation_state !== 'rotating') return json({ ok: true, rotation: { state: ws ? ws.rotation_state : null, done: 0, total: 0 } });
+        const priv = await memberPriv(user);
+        if (!priv) return json({ error: 'locked' }, 409);
+        const oldMine = await env.DB.prepare('SELECT wkey_enc FROM workspace_members WHERE workspace_id = ? AND user_id = ?').bind(m.workspace_id, user.id).first();
+        let oldKey = null;
+        if (oldMine && oldMine.wkey_enc) {
+          try { oldKey = await importDek(await unwrapKeyWith(priv, oldMine.wkey_enc)); } catch (e) { oldKey = null; }
+        }
+        const newRaw = await unwrapKeyWith(priv, ws.rotation_new_key);
+        const newKey = await importDek(newRaw);
+        const batch = await env.DB.prepare('SELECT id, text_enc FROM documents WHERE workspace_id = ? AND id > ? ORDER BY id ASC LIMIT 5').bind(m.workspace_id, ws.rotation_cursor || '').all();
+        const rows = batch.results || [];
+        let last = ws.rotation_cursor || '';
+        for (const d of rows) {
+          if (d.text_enc) {
+            try {
+              const plain = await decText(oldKey, d.text_enc);
+              const re = await encText(newKey, plain);
+              await env.DB.prepare('UPDATE documents SET text_enc = ? WHERE id = ?').bind(re, d.id).run();
+            } catch (e) {
+              await env.DB.prepare('UPDATE workspaces SET rotation_state = ? WHERE id = ?').bind('failed:document-' + d.id, m.workspace_id).run();
+              return json({ error: 'rotation-incomplete', failed: d.id }, 409);
+            }
+          }
+          last = d.id;
+        }
+        await env.DB.prepare('UPDATE workspaces SET rotation_cursor = ? WHERE id = ?').bind(last, m.workspace_id).run();
+        const doneRow = await env.DB.prepare('SELECT count(*) AS n FROM documents WHERE workspace_id = ? AND id <= ?').bind(m.workspace_id, last).first();
+        const done = (doneRow && doneRow.n) || 0;
+        const total = ws.rotation_total || 0;
+        if (rows.length < 5 || done >= total) {
+          // last chunk landed: hand the new key to every remaining member, then call it done
+          const remaining = await env.DB.prepare("SELECT m.user_id, u.pub_key FROM workspace_members m JOIN users u ON u.id = m.user_id WHERE m.workspace_id = ? AND m.removed_at IS NULL AND u.pub_key IS NOT NULL").bind(m.workspace_id).all();
+          for (const row of remaining.results || []) {
+            const wrapped = await wrapKeyFor(row.pub_key, newRaw);
+            await env.DB.prepare('UPDATE workspace_members SET wkey_enc = ? WHERE workspace_id = ? AND user_id = ?').bind(wrapped, m.workspace_id, row.user_id).run();
+          }
+          await env.DB.prepare("UPDATE workspaces SET rotation_state = NULL, rotation_new_key = NULL, rotation_cursor = NULL WHERE id = ?").bind(m.workspace_id).run();
+          await audit(env, user.id, 'team.rotation', 'workspace', m.workspace_id, done + ' documents re-keyed');
+          return json({ ok: true, rotation: { state: 'done', done, total } });
+        }
+        return json({ ok: true, rotation: { state: 'rotating', done, total } });
+      }
+
       if (path === '/api/team/accept' && method === 'POST') {
         const b = await body();
         const token = String(b.token || '').trim();
@@ -647,6 +687,8 @@ async function route(request, env) {
         return json({ memos: rows.results || [] });
       }
       if (path === '/api/memos' && method === 'POST') {
+        const mw = await activeWs(env, user);
+        if (!mw || !ROLE_WRITE.has(mw.role)) return json({ error: 'forbidden' }, 403);
         const b = await body();
         const title = str(b.title, 160).trim();
         if (!title) return json({ error: 'missing-title' }, 400);
@@ -678,6 +720,8 @@ async function route(request, env) {
           return json({ memo: { id: row.id, title: row.title, body, case_id: row.case_id, created_at: row.created_at, updated_at: row.updated_at } });
         }
         if (method === 'PATCH') {
+          const mw2 = await activeWs(env, user);
+          if (!mw2 || !ROLE_WRITE.has(mw2.role)) return json({ error: 'forbidden' }, 403);
           const b = await body();
           const row = await env.DB.prepare('SELECT id, title FROM memos WHERE id = ? AND user_id = ?').bind(id, user.id).first();
           if (!row) return json({ error: 'not-found' }, 404);
@@ -699,6 +743,8 @@ async function route(request, env) {
           return json({ ok: true });
         }
         if (method === 'DELETE') {
+          const mw3 = await activeWs(env, user);
+          if (!mw3 || !ROLE_WRITE.has(mw3.role)) return json({ error: 'forbidden' }, 403);
           const res = await env.DB.prepare('DELETE FROM memos WHERE id = ? AND user_id = ?').bind(id, user.id).run();
           if (!changed(res)) return json({ error: 'not-found' }, 404);
           await audit(env, user.id, 'memo.delete', 'memo', id);
@@ -730,6 +776,8 @@ async function route(request, env) {
       }
 
       if (path === '/api/cases' && method === 'POST') {
+        const cw = await activeWs(env, user);
+        if (!cw || !ROLE_WRITE.has(cw.role)) return json({ error: 'forbidden' }, 403);
         const b = await body();
         if (!String(b.title || '').trim()) return json({ error: 'missing-title' }, 400);
         const row = { id: uid('case'), title: String(b.title).trim().slice(0, 200), client_id: b.client_id || null, status: ['open', 'active', 'closed'].includes(b.status) ? b.status : 'open', matter: (b.matter || '').slice(0, 80), due_at: b.due_at || null, notes: (b.notes || '').slice(0, 4000) };
@@ -752,6 +800,8 @@ async function route(request, env) {
           return json({ task: { ...row, case_id: id, done: 0 } }, 201);
         }
         if (parts[4] === 'shares' && method === 'POST') {
+          const sw = await activeWs(env, user);
+          if (!sw || !ROLE_WRITE.has(sw.role)) return json({ error: 'forbidden' }, 403);
           const b = await body();
           const owned = await env.DB.prepare('SELECT id, title FROM cases WHERE id = ? AND user_id = ?').bind(id, user.id).first();
           if (!owned) return json({ error: 'not-found' }, 404);

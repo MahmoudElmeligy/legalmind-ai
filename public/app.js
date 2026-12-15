@@ -10,7 +10,7 @@ const I = {
   ar: {
     brandSub: 'منصة بحث قانوني', nav_workspace: 'مساحة العمل', nav_data: 'البيانات',
     assistant: 'المساعد القانوني', documents: 'تحليل المستندات', search: 'البحث القانوني', cases: 'القضايا',
-    clients: 'العملاء', memos: 'المذكرات', risk: 'كشف المخاطر', analytics: 'لوحة التحليلات', audit: 'سجل النشاط', users: 'المستخدمون', corpus: 'المجموعة القانونية',
+    clients: 'العملاء', memos: 'المذكرات', risk: 'كشف المخاطر', analytics: 'لوحة التحليلات', audit: 'سجل النشاط', team: 'الفريق', users: 'المستخدمون', corpus: 'المجموعة القانونية',
     account: 'الحساب', signout: 'خروج',
     signin_title: 'تسجيل الدخول', signup_title: 'إنشاء حساب', signin_lead: 'ادخل إلى مساحة عملك القانونية.',
     signup_lead: 'أنشئ حسابك، وستبدأ مساحة عمل فارغة خاصة بك.',
@@ -208,6 +208,7 @@ const NAV = [
   { key: 'cases', roles: ['admin', 'lawyer'], group: 'workspace' },
   { key: 'clients', roles: ['admin', 'lawyer'], group: 'workspace' },
   { key: 'risk', roles: ['admin', 'lawyer', 'researcher'], group: 'workspace' },
+  { key: 'team', roles: ['admin', 'lawyer', 'researcher'], group: 'data' },
   { key: 'audit', roles: ['admin', 'lawyer', 'researcher'], group: 'data' },
   { key: 'analytics', roles: ['admin', 'lawyer'], group: 'data' },
   { key: 'corpus', roles: ['admin', 'lawyer', 'researcher'], group: 'data' },
@@ -1457,6 +1458,83 @@ const AUDIT_LABEL = {
   'case.create': ['إنشاء قضية', 'Case created'],
   'case.update': ['تعديل قضية', 'Case updated'],
 };
+const ROLE_LABEL = { owner: ['المالك', 'Owner'], admin: ['مدير', 'Admin'], lawyer: ['محامٍ', 'Lawyer'], viewer: ['مطّلع (قراءة فقط)', 'Viewer (read only)'] };
+async function renderTeam() {
+  const data = await api('/api/team');
+  const rot = data.rotation || {};
+  const me = data.me || {};
+  const canManage = me.role === 'owner' || me.role === 'admin';
+  renderShell(`
+    <div class="stack">
+      ${rot.state === 'rotating' ? `<div class="card card-pad" style="border-color:var(--warn)">
+        <div class="eyebrow">${pick('جارٍ تغيير مفتاح المساحة', 'Re-keying the workspace')}</div>
+        <p class="tiny muted" style="margin-top:8px">${pick('تم إخراج العضو وفقد صلاحية الوصول فورًا. المستندات تُعاد تشفيرها بمفتاح جديد على دفعات، ولا يكتمل الإخراج قبل انتهاء آخر دفعة.', 'The member was removed and lost access immediately. Documents are being re-encrypted under a new key in batches; the removal is not complete until the last batch lands.')}</p>
+        <div class="row" style="gap:10px;margin-top:10px"><span class="chip medium" id="rotState">${num(rot.total || 0)}</span><button class="btn primary sm" id="rotStep">${pick('متابعة التغيير', 'Continue re-keying')}</button></div>
+      </div>` : ''}
+      ${rot.state && rot.state.startsWith('failed') ? `<div class="card card-pad" style="border-color:var(--high)"><div class="eyebrow">${pick('تعذر إكمال تغيير المفتاح', 'Re-keying did not finish')}</div><p class="tiny muted">${esc(rot.state)}</p></div>` : ''}
+      <div class="card">
+        <div class="card-head"><h2>${pick('أعضاء المساحة', 'Workspace members')}</h2><div class="hint">${esc((data.workspace || {}).name || '')}</div></div>
+        <div class="table-wrap"><table>
+          <thead><tr><th>${pick('الاسم', 'Name')}</th><th>${pick('البريد', 'Email')}</th><th>${pick('الدور', 'Role')}</th><th>${pick('المفتاح', 'Key')}</th><th></th></tr></thead>
+          <tbody>${(data.members || []).map((m) => `<tr>
+            <td>${esc(m.name)}</td>
+            <td class="tiny muted">${esc(m.email)}</td>
+            <td>${canManage && m.role !== 'owner' ? `<select class="select" data-role-for="${m.user_id}" style="width:auto">${['admin', 'lawyer', 'viewer'].map((r) => `<option value="${r}" ${m.role === r ? 'selected' : ''}>${pick(ROLE_LABEL[r][0], ROLE_LABEL[r][1])}</option>`).join('')}</select>` : pick((ROLE_LABEL[m.role] || ['', ''])[0], (ROLE_LABEL[m.role] || ['', ''])[1])}</td>
+            <td class="tiny">${m.key_ready ? `<span class="chip low">${pick('جاهز', 'ready')}</span>` : `<span class="chip">${pick('قيد التسليم', 'pending')}</span>`}</td>
+            <td>${canManage && m.role !== 'owner' ? `<button class="btn ghost sm" data-remove="${m.user_id}">${pick('إخراج', 'Remove')}</button>` : ''}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>
+        <div class="card-pad tiny muted">${pick('إخراج عضو يلغي وصوله فورًا، ثم يعيد تشفير مستندات المساحة بمفتاح جديد على دفعات. لا يكتمل الإخراج قبل انتهاء آخر دفعة، وإن فشل مستند يظهر ذلك هنا بدلًا من اعتباره ناجحًا.', 'Removing a member cuts their access immediately, then re-encrypts the workspace documents under a new key in batches. The removal is not complete until the last batch lands, and a failed document is shown here rather than counted as success.')}</div>
+      </div>
+      ${canManage ? `<div class="card">
+        <div class="card-head"><h2>${pick('دعوة عضو', 'Invite a member')}</h2><div class="hint">${pick('الرابط صالح سبعة أيام ويُقبل من البريد نفسه فقط.', 'The link is valid for seven days and only from the same email.')}</div></div>
+        <div class="card-pad stack" style="gap:10px">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <input class="input" id="invEmail" placeholder="${pick('بريد العضو', 'Member email')}" style="flex:1;min-width:220px">
+            <select class="select" id="invRole" style="width:auto">${['viewer', 'lawyer', 'admin'].map((r) => `<option value="${r}">${pick(ROLE_LABEL[r][0], ROLE_LABEL[r][1])}</option>`).join('')}</select>
+            <button class="btn primary sm" id="invSend">${pick('إنشاء دعوة', 'Create invite')}</button>
+          </div>
+          <div id="invOut" class="stack" style="gap:8px"></div>
+          ${(data.invites || []).length ? `<div class="eyebrow" style="margin-top:6px">${pick('دعوات سابقة', 'Earlier invites')}</div>${(data.invites || []).map((i) => `<div class="row" style="justify-content:space-between;border-top:1px solid var(--line);padding-top:6px"><span class="tiny">${esc(i.email)} · ${pick((ROLE_LABEL[i.role] || ['', ''])[0], (ROLE_LABEL[i.role] || ['', ''])[1])}</span><span class="tiny muted">${i.accepted_at ? pick('مقبولة', 'accepted') : pick('تنتهي', 'expires') + ' ' + esc(String(i.expires_at || '').slice(0, 10))}</span></div>`).join('')}` : ''}
+        </div>
+      </div>` : ''}
+    </div>`);
+  const step = document.getElementById('rotStep');
+  if (step) step.addEventListener('click', async () => {
+    let again = true;
+    while (again) {
+      const r = await api('/api/team/rotation/step', { method: 'POST' });
+      const st = (r.rotation || {}).state;
+      if (st === 'done') { toast(pick('اكتمل تغيير المفتاح', 'Re-keying finished')); again = false; }
+      else if (st !== 'rotating') { toast(pick('توقف تغيير المفتاح', 'Re-keying stopped')); again = false; }
+      else { const el = document.getElementById('rotState'); if (el) el.textContent = String((r.rotation.done || 0)) + ' / ' + String((r.rotation.total || 0)); }
+    }
+    renderTeam();
+  });
+  $$('[data-role-for]').forEach((sel) => sel.addEventListener('change', async () => {
+    await api('/api/team/members/' + sel.dataset.roleFor, { method: 'PATCH', body: { role: sel.value } }).catch(() => {});
+    toast(pick('تغيّر الدور', 'Role changed'));
+    renderTeam();
+  }));
+  $$('[data-remove]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(pick('إخراج العضو؟ سيفقد الوصول فورًا وتبدأ إعادة تشفير المستندات بمفتاح جديد.', 'Remove this member? They lose access immediately and the documents start re-encrypting under a new key.'))) return;
+    const r = await api('/api/team/members/' + b.dataset.remove, { method: 'DELETE' }).catch((e) => ({ error: e.message }));
+    toast(r && r.rotation ? pick('أُخرج العضو، ويجري تغيير المفتاح', 'Member removed, re-keying running') : pick('تم', 'Done'));
+    renderTeam();
+  }));
+  const invSend = document.getElementById('invSend');
+  if (invSend) invSend.addEventListener('click', async () => {
+    const email = document.getElementById('invEmail').value.trim();
+    const role = document.getElementById('invRole').value;
+    if (!email) { toast(pick('اكتب بريدًا', 'Enter an email')); return; }
+    const r = await api('/api/team/invites', { method: 'POST', body: { email, role } }).catch((e) => ({ error: e.message }));
+    if (r.error) { toast(r.error); return; }
+    const out = document.getElementById('invOut');
+    out.insertAdjacentHTML('afterbegin', `<div class="card" style="background:var(--paper-2);padding:10px 12px"><div class="tiny">${pick('أرسل هذا الرابط للعضو:', 'Send this link to the member:')}</div><div class="mono tiny" style="word-break:break-all">${esc(r.invite.url)}</div></div>`);
+    toast(pick('أُنشئت الدعوة', 'Invite created'));
+  });
+}
+
 async function renderAudit() {
   const data = await api('/api/audit?limit=100');
   const rows = data.events || [];
@@ -1640,6 +1718,7 @@ async function render() {
     if (ROUTE === 'cases') return renderCases();
     if (ROUTE === 'clients') return renderClients();
     if (ROUTE === 'risk') return renderRisk();
+    if (ROUTE === 'team') return renderTeam();
     if (ROUTE === 'audit') return renderAudit();
     if (ROUTE === 'analytics') return renderAnalytics();
     if (ROUTE === 'corpus') return renderCorpus();
