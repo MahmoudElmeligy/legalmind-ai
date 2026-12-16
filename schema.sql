@@ -6,7 +6,14 @@ CREATE TABLE IF NOT EXISTS users (
   role TEXT NOT NULL DEFAULT 'lawyer',
   password_hash TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  last_login_at TEXT
+  last_login_at TEXT,
+  disabled_at TEXT,
+  signup_country TEXT,
+  signup_city TEXT,
+  signup_region TEXT,
+  last_country TEXT,
+  last_city TEXT,
+  last_region TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (

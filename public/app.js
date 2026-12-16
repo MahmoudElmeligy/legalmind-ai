@@ -17,7 +17,7 @@ const I = {
     email: 'البريد الإلكتروني', password: 'كلمة المرور', name: 'الاسم', signin_btn: 'دخول', signup_btn: 'إنشاء الحساب',
     to_signup: 'ليس لديك حساب؟ أنشئ حسابًا', to_signin: 'لديك حساب؟ سجّل الدخول',
     err_invalid_email: 'صيغة البريد غير صحيحة', err_weak: 'كلمة المرور ٨ أحرف على الأقل', err_taken: 'هذا البريد مسجّل بالفعل',
-    err_creds: 'البريد أو كلمة المرور غير صحيحة', err_missing_name: 'اكتب اسمك', err_generic: 'حدث خطأ، جرّب مرة أخرى',
+    err_creds: 'البريد أو كلمة المرور غير صحيحة', err_missing_name: 'اكتب اسمك', err_generic: 'حدث خطأ، جرّب مرة أخرى', err_disabled: 'هذا الحساب موقوف. تواصل مع مشرف المنصة.',
     role_admin: 'مدير النظام', role_lawyer: 'محامٍ', role_researcher: 'باحث قانوني', role_owner: 'المالك', role_viewer: 'مطّلع (قراءة فقط)',
     auth_h2: 'ابحث في القانون المصري، واستشهد بالمادة والصفحة.',
     auth_lead: 'نصوص قانونية منشورة علنًا، وكل إجابة مرتبطة بمصدرها: المستند والمادة والصفحة.',
@@ -79,7 +79,7 @@ const I = {
     email: 'Email', password: 'Password', name: 'Name', signin_btn: 'Sign in', signup_btn: 'Create account',
     to_signup: 'No account? Create one', to_signin: 'Already have an account? Sign in',
     err_invalid_email: 'That email address is not valid', err_weak: 'Password must be at least 8 characters', err_taken: 'That email is already registered',
-    err_creds: 'Wrong email or password', err_missing_name: 'Enter your name', err_generic: 'Something went wrong, try again',
+    err_creds: 'Wrong email or password', err_missing_name: 'Enter your name', err_generic: 'Something went wrong, try again', err_disabled: 'This account is disabled. Contact the platform admin.',
     role_admin: 'Administrator', role_lawyer: 'Lawyer', role_researcher: 'Legal researcher', role_owner: 'Owner', role_viewer: 'Viewer (read only)',
     auth_h2: 'Search Egyptian law, and cite the article and the page.',
     auth_lead: 'Publicly published legal texts, with every answer tied to its source: document, article and page.',
@@ -395,7 +395,7 @@ function renderAuth() {
       ROUTE = NAV.find((n) => n.roles.includes(ME.role))?.key || 'assistant';
       render();
     } catch (e) {
-      const map = { 'invalid-email': 'err_invalid_email', 'weak-password': 'err_weak', 'email-taken': 'err_taken', 'bad-credentials': 'err_creds', 'missing-name': 'err_missing_name' };
+      const map = { 'invalid-email': 'err_invalid_email', 'weak-password': 'err_weak', 'email-taken': 'err_taken', 'bad-credentials': 'err_creds', 'missing-name': 'err_missing_name', 'account-disabled': 'err_disabled' };
       toast(t(map[e.code] || 'err_generic'));
       $('#aGo').disabled = false;
     }
@@ -1625,44 +1625,98 @@ async function renderCorpus() {
 }
 
 /* ------------------------------------------------------------------ users (admin) */
+let ADMIN_Q = '';
+let ADMIN_SORT = 'desc';
+const countryName = (c) => {
+  if (!c) return '';
+  try { return new Intl.DisplayNames([isAR() ? 'ar' : 'en'], { type: 'region' }).of(String(c).toUpperCase()) || c; } catch (e) { return c; }
+};
+const place = (city, country) => {
+  const parts = [city, countryName(country)].filter((x) => x && String(x).trim());
+  return parts.length ? parts.join(' · ') : '—';
+};
 async function renderUsers() {
   const data = await api('/api/admin/users');
-  const perms = ['assistant', 'documents', 'search', 'cases', 'risk', 'analytics', 'users'];
-  const matrix = {
-    admin: { assistant: 'full', documents: 'full', search: 'full', cases: 'full', risk: 'full', analytics: 'full', users: 'full' },
-    lawyer: { assistant: 'full', documents: 'full', search: 'full', cases: 'full', risk: 'full', analytics: 'full', users: 'no' },
-    researcher: { assistant: 'full', documents: 'read', search: 'full', cases: 'no', risk: 'full', analytics: 'no', users: 'no' },
-  };
+  const all = data.users || [];
+  const totals = data.totals || {};
+  const q = ADMIN_Q.trim().toLowerCase();
+  const rows = all
+    .filter((u) => !q || String(u.email || '').toLowerCase().includes(q) || String(u.name || '').toLowerCase().includes(q))
+    .sort((a, b) => (ADMIN_SORT === 'desc' ? String(b.created_at || '').localeCompare(String(a.created_at || '')) : String(a.created_at || '').localeCompare(String(b.created_at || ''))));
+  const kpi = (v, l) => `<div class="card kpi"><div class="v">${num(v)}</div><div class="l">${l}</div></div>`;
   renderShell(`
     <div class="stack">
-      <div class="card"><div class="card-pad stack"><span class="muted small">${t('users_lead')}</span><span class="tiny muted">${pick('الأدوار هنا مستويات صلاحية داخل مساحة العمل فقط، وليست تحققًا من ترخيص المحاماة أو أي صفة مهنية.', 'Roles here are permission levels inside the workspace only. They are not a check of a law licence or any professional status.')}</span></div></div>
+      <div class="card"><div class="card-pad stack" style="gap:8px">
+        <span class="muted small">${pick('كل حساب مسجَّل، ودوره، وعدده من المستندات والقضايا والمذكرات والأعضاء، ومساحة العمل التي ينتمي إليها.', 'Every registered account with its role, its counts of documents, cases, memos and members, and the workspace it belongs to.')}</span>
+        <span class="tiny muted">${pick('حدود هذه الصفحة: المشرف يرى الحسابات والأدوار والأعداد وأماكن التسجيل فقط. لا يظهر نص أي مستند، ولا أي تحليل، ولا بيانات أي عميل.', 'Boundary of this page: the admin sees accounts, roles, counts and sign-up places only. No document text, no analysis and no client details are ever shown here.')}</span>
+        <span class="tiny muted">${pick('يُسجَّل بلد ومدينة التسجيل وآخر دخول من ترويسات الشبكة التي يرسلها مزوّد الخدمة. لا نحفظ عنوان IP، ولا تظهر هذه البيانات لأحد غير المشرف.', 'Country and city are recorded at sign-up and at each sign-in from the network headers the provider sends. No IP address is stored, and this data is shown to no one but the admin.')}</span>
+      </div></div>
+      <div class="grid g4">
+        ${kpi(totals.accounts, pick('الحسابات', 'Accounts'))}
+        ${kpi(totals.workspaces, pick('مساحات العمل', 'Workspaces'))}
+        ${kpi(totals.documents, pick('المستندات', 'Documents'))}
+        ${kpi(totals.cases, pick('القضايا', 'Cases'))}
+      </div>
       <div class="card">
-        <div class="card-head"><h2>${t('members')}</h2><div class="hint">${num(data.users.length)}</div></div>
-        <table class="tbl">
-          <thead><tr><th>${t('name')}</th><th>${t('email')}</th><th>${t('role')}</th><th>${pick('آخر دخول', 'Last sign-in')}</th><th>${t('change_role')}</th></tr></thead>
-          <tbody>${data.users.map((u) => `<tr>
-            <td>${esc(u.name)}</td>
-            <td class="tiny" dir="ltr">${esc(u.email)}</td>
-            <td><span class="chip">${roleLabel(u.role)}</span></td>
-            <td class="tiny muted">${esc(dstr(u.last_login_at) || '—')}</td>
+        <div class="card-head">
+          <h2>${t('members')}</h2>
+          <div class="row" style="gap:8px;align-items:center">
+            <input class="input" id="adminQ" placeholder="${pick('ابحث بالبريد أو الاسم', 'Search by email or name')}" value="${esc(ADMIN_Q)}" style="width:220px">
+            <button class="btn ghost sm" id="adminSort">${ADMIN_SORT === 'desc' ? pick('الأحدث أولًا', 'Newest first') : pick('الأقدم أولًا', 'Oldest first')}</button>
+            <span class="hint">${num(rows.length)} / ${num(all.length)}</span>
+          </div>
+        </div>
+        <div class="admin-scroll">
+        <table class="tbl admin-tbl">
+          <thead><tr>
+            <th>${t('name')}</th><th>${t('email')}</th><th>${t('role')}</th>
+            <th>${pick('التسجيل', 'Signed up')}</th><th>${pick('آخر دخول', 'Last sign-in')}</th>
+            <th>${pick('مساحة العمل', 'Workspace')}</th>
+            <th>${pick('مستندات', 'Docs')}</th><th>${pick('قضايا', 'Cases')}</th><th>${pick('مذكرات', 'Memos')}</th><th>${pick('أعضاء', 'Members')}</th>
+            <th>${pick('الحالة', 'Status')}</th><th>${pick('إجراء', 'Action')}</th>
+          </tr></thead>
+          <tbody>${rows.map((u) => `<tr class="${u.disabled_at ? 'off' : ''}">
+            <td class="nm">${esc(u.name)}</td>
+            <td class="tiny em" dir="ltr">${esc(u.email)}</td>
             <td><select class="select" data-user="${u.id}" style="width:auto">${['admin', 'lawyer', 'researcher'].map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${roleLabel(r)}</option>`).join('')}</select></td>
+            <td class="tiny muted">${esc(dstr(u.created_at))}<br><span class="tiny">${esc(place(u.signup_city, u.signup_country))}</span></td>
+            <td class="tiny muted">${esc(u.last_login_at ? String(u.last_login_at).slice(0, 16).replace('T', ' ') : '—')}<br><span class="tiny">${esc(u.last_login_at ? place(u.last_city, u.last_country) : '—')}</span></td>
+            <td class="tiny">${esc(u.workspace_name || '—')}</td>
+            <td class="num">${num(u.documents)}</td>
+            <td class="num">${num(u.cases)}</td>
+            <td class="num">${num(u.memos)}</td>
+            <td class="num">${num(u.workspace_count)}</td>
+            <td>${u.disabled_at ? `<span class="chip">${pick('موقوف', 'Disabled')}</span>` : `<span class="chip low">${pick('نشط', 'Active')}</span>`}</td>
+            <td>${u.id === (ME && ME.id) ? `<span class="tiny muted">${pick('حسابك', 'Your account')}</span>` : (u.disabled_at
+              ? `<button class="btn ghost sm" data-enable="${u.id}">${pick('إعادة تفعيل', 'Re-enable')}</button>`
+              : `<button class="btn ghost sm" data-disable="${u.id}">${pick('إيقاف', 'Disable')}</button>`)}</td>
           </tr>`).join('')}</tbody>
         </table>
-      </div>
-      <div class="card">
-        <div class="card-head"><h2>${t('permission')}</h2></div>
-        <table class="tbl">
-          <thead><tr><th>${t('permission')}</th>${['admin', 'lawyer', 'researcher'].map((r) => `<th>${roleLabel(r)}</th>`).join('')}</tr></thead>
-          <tbody>${perms.map((p) => `<tr><td>${t('perms_' + p)}</td>${['admin', 'lawyer', 'researcher'].map((r) => {
-            const v = matrix[r][p];
-            return `<td>${v === 'full' ? `<span class="chip low">${t('yes')}</span>` : v === 'read' ? `<span class="chip">${t('read')}</span>` : `<span class="chip">${t('no')}</span>`}</td>`;
-          }).join('')}</tr>`).join('')}</tbody>
-        </table>
+        </div>
       </div>
     </div>`);
+  const qEl = $('#adminQ');
+  if (qEl) {
+    qEl.addEventListener('input', () => { ADMIN_Q = qEl.value; renderUsers(); });
+    qEl.focus();
+    qEl.setSelectionRange(qEl.value.length, qEl.value.length);
+  }
+  const sortBtn = $('#adminSort');
+  if (sortBtn) sortBtn.addEventListener('click', () => { ADMIN_SORT = ADMIN_SORT === 'desc' ? 'asc' : 'desc'; renderUsers(); });
   $$('[data-user]').forEach((sel) => sel.addEventListener('change', async () => {
     await api('/api/admin/users/' + sel.dataset.user, { method: 'PATCH', body: { role: sel.value } });
     toast(t('saved')); renderUsers();
+  }));
+  $$('[data-disable]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm(pick('إيقاف هذا الحساب؟ لن يستطيع تسجيل الدخول، وبياناته تبقى كما هي.', 'Disable this account? It will not be able to sign in, and its data stays untouched.'))) return;
+    const r = await api('/api/admin/users/' + b.dataset.disable + '/disable', { method: 'POST', body: {} }).catch((e) => ({ error: String(e.message || e) }));
+    toast(r && r.error ? pick('تعذّر الإيقاف: ', 'Could not disable: ') + r.error : pick('تم إيقاف الحساب', 'Account disabled'));
+    renderUsers();
+  }));
+  $$('[data-enable]').forEach((b) => b.addEventListener('click', async () => {
+    await api('/api/admin/users/' + b.dataset.enable + '/enable', { method: 'POST', body: {} }).catch(() => {});
+    toast(pick('تمت إعادة التفعيل', 'Account re-enabled'));
+    renderUsers();
   }));
 }
 

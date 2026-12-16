@@ -79,6 +79,13 @@ async function audit(env, userId, action, targetType, targetId, meta) {
 }
 
 
+/* country / city / region only: never the raw IP */
+function geoOf(request) {
+  const cf = (request && request.cf) || {};
+  const clean = (v, n) => (typeof v === 'string' ? v.slice(0, n) : null);
+  return { country: clean(cf.country, 2), city: clean(cf.city, 64), region: clean(cf.region, 64) };
+}
+
 function originOk(request) {
   const method = request.method;
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
@@ -152,9 +159,13 @@ async function currentUser(request, env) {
   if (!token) return null;
   const hash = await sha256(token);
   const row = await env.DB.prepare(
-    'SELECT u.id, u.email, u.name, u.role, u.enc_salt, u.dek_pw, u.pub_key, u.priv_pw, u.priv_sess, u.active_ws, s.expires_at, s.dek_sess FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'
+    'SELECT u.id, u.email, u.name, u.role, u.enc_salt, u.dek_pw, u.pub_key, u.priv_pw, u.priv_sess, u.active_ws, u.disabled_at, s.expires_at, s.dek_sess FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?'
   ).bind(hash).first();
   if (!row) return null;
+  if (row.disabled_at) {
+    await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(hash).run();
+    return null;
+  }
   row.__token = token;
   if (row.expires_at < now()) {
     await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(hash).run();
@@ -391,8 +402,9 @@ async function route(request, env) {
         const dekRaw = newDek();
         const kek = await deriveKeyFromPassword(String(password), encSalt);
         const dekPw = await aesEncrypt(kek, dekRaw);
-        await env.DB.prepare('INSERT INTO users (id, email, name, role, password_hash, created_at, enc_salt, dek_pw) VALUES (?,?,?,?,?,?,?,?)')
-          .bind(user.id, user.email, user.name, user.role, await hashPassword(String(password)), now(), encSalt, dekPw).run();
+        const geo = geoOf(request);
+        await env.DB.prepare('INSERT INTO users (id, email, name, role, password_hash, created_at, enc_salt, dek_pw, signup_country, signup_city, signup_region) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+          .bind(user.id, user.email, user.name, user.role, await hashPassword(String(password)), now(), encSalt, dekPw, geo.country, geo.city, geo.region).run();
         const token = await startSession(env, user, request, dekRaw);
         try {
           const kp = await newMemberKeypair();
@@ -425,8 +437,11 @@ async function route(request, env) {
           await recordFailure(env, failKey);
           return json({ error: 'bad-credentials' }, 401);
         }
+        if (row.disabled_at) return json({ error: 'account-disabled' }, 403);
         await clearFailures(env, failKey);
-        await env.DB.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(now(), row.id).run();
+        const signinGeo = geoOf(request);
+        await env.DB.prepare('UPDATE users SET last_login_at = ?, last_country = ?, last_city = ?, last_region = ? WHERE id = ?')
+          .bind(now(), signinGeo.country, signinGeo.city, signinGeo.region, row.id).run();
         let dekRaw = null;
         try {
           if (row.enc_salt && row.dek_pw) {
@@ -1051,11 +1066,25 @@ async function route(request, env) {
         return json(answer);
       }
 
-      /* ---- admin ---- */
+      /* ---- admin: accounts, roles, counts and places. never document text, analyses or client details ---- */
       if (path === '/api/admin/users' && method === 'GET') {
         if (user.role !== 'admin') return json({ error: 'forbidden' }, 403);
-        const rows = await env.DB.prepare('SELECT id, email, name, role, created_at, last_login_at FROM users ORDER BY created_at ASC').all();
-        return json({ users: rows.results || [] });
+        const rows = await env.DB.prepare(
+          'SELECT u.id, u.email, u.name, u.role, u.created_at, u.last_login_at, u.disabled_at, ' +
+          'u.signup_country, u.signup_city, u.signup_region, u.last_country, u.last_city, u.last_region, ' +
+          "(SELECT w.name FROM workspaces w WHERE w.id = COALESCE(u.active_ws, (SELECT w2.id FROM workspaces w2 WHERE w2.owner_user_id = u.id ORDER BY w2.created_at ASC LIMIT 1))) AS workspace_name, " +
+          "(SELECT count(*) FROM workspace_members m WHERE m.user_id = u.id AND m.removed_at IS NULL) AS workspace_count, " +
+          "(SELECT count(*) FROM documents d WHERE d.user_id = u.id) AS documents, " +
+          "(SELECT count(*) FROM cases c WHERE c.user_id = u.id) AS cases, " +
+          "(SELECT count(*) FROM memos mm WHERE mm.user_id = u.id) AS memos " +
+          'FROM users u ORDER BY u.created_at ASC'
+        ).all();
+        const totals = await env.DB.prepare(
+          'SELECT (SELECT count(*) FROM users) AS accounts, (SELECT count(*) FROM workspaces) AS workspaces, ' +
+          '(SELECT count(*) FROM documents) AS documents, (SELECT count(*) FROM cases) AS cases, ' +
+          '(SELECT count(*) FROM memos) AS memos, (SELECT count(*) FROM users WHERE disabled_at IS NOT NULL) AS disabled'
+        ).first();
+        return json({ users: rows.results || [], totals: totals || {} });
       }
       if (path.startsWith('/api/admin/users/') && method === 'PATCH') {
         if (user.role !== 'admin') return json({ error: 'forbidden' }, 403);
@@ -1063,6 +1092,30 @@ async function route(request, env) {
         const b = await body();
         if (!['admin', 'lawyer', 'researcher'].includes(b.role)) return json({ error: 'bad-role' }, 400);
         await env.DB.prepare('UPDATE users SET role = ? WHERE id = ?').bind(b.role, id).run();
+        return json({ ok: true });
+      }
+      if (path.startsWith('/api/admin/users/') && path.endsWith('/disable') && method === 'POST') {
+        if (user.role !== 'admin') return json({ error: 'forbidden' }, 403);
+        const id = path.split('/')[4];
+        if (id === user.id) return json({ error: 'cannot-disable-self' }, 409);
+        const target = await env.DB.prepare('SELECT id, email, role, disabled_at FROM users WHERE id = ?').bind(id).first();
+        if (!target) return json({ error: 'not-found' }, 404);
+        if (target.role === 'admin') {
+          const admins = await env.DB.prepare("SELECT count(*) AS n FROM users WHERE role = 'admin' AND disabled_at IS NULL").first();
+          if (((admins && admins.n) || 0) <= 1) return json({ error: 'last-admin' }, 409);
+        }
+        await env.DB.prepare('UPDATE users SET disabled_at = ? WHERE id = ?').bind(now(), id).run();
+        await env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id).run();
+        await audit(env, user.id, 'admin.disable', 'user', id, target.email);
+        return json({ ok: true, disabled_at: now() });
+      }
+      if (path.startsWith('/api/admin/users/') && path.endsWith('/enable') && method === 'POST') {
+        if (user.role !== 'admin') return json({ error: 'forbidden' }, 403);
+        const id = path.split('/')[4];
+        const target = await env.DB.prepare('SELECT id, email FROM users WHERE id = ?').bind(id).first();
+        if (!target) return json({ error: 'not-found' }, 404);
+        await env.DB.prepare('UPDATE users SET disabled_at = NULL WHERE id = ?').bind(id).run();
+        await audit(env, user.id, 'admin.enable', 'user', id, target.email);
         return json({ ok: true });
       }
 

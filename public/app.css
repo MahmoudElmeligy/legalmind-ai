@@ -266,3 +266,12 @@ html[data-theme="dark"] .legal-quote{background:#101A16;border-color:var(--line)
 .field-row:first-child{border-top:0}
 .cmp-box{font-family:var(--serif);font-size:13.5px;line-height:1.9;padding:8px 12px;margin-top:6px;border:1px solid var(--line);border-radius:8px;background:var(--paper-2);white-space:normal;overflow-wrap:anywhere}
 html[data-theme="dark"] .cmp-box{background:#101A16}
+
+/* admin accounts table */
+table.admin-tbl{min-width:1080px}
+table.admin-tbl th{white-space:nowrap}
+table.admin-tbl td.em{max-width:220px;word-break:break-all;line-height:1.5}
+table.admin-tbl td.num{text-align:center;font-variant-numeric:tabular-nums;color:var(--ink-2)}
+table.admin-tbl tr.off td{background:rgba(180,60,40,.06)}
+table.admin-tbl tr.off td.em,table.admin-tbl tr.off td.nm{color:var(--muted)}
+.admin-scroll{border:1px solid var(--line);border-radius:12px;overflow-x:auto}
