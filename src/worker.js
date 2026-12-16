@@ -299,6 +299,7 @@ async function workspace(env, user) {
   for (const a of analysisRows) analysisByDoc[a.document_id] = a;
   return {
     user: publicUser(user),
+    ws_role: wm ? wm.role : null,
     clients: clients.results || [],
     cases: (cases.results || []).map((c) => ({ ...c, tasks: (tasks.results || []).filter((t) => t.case_id === c.id) })),
     tasks: tasks.results || [],
@@ -907,26 +908,32 @@ async function route(request, env) {
         if (method === 'GET') {
           const wsm = await activeWs(env, user);
           if (!wsm) return json({ error: 'not-found' }, 404);
-          if (wsm.role === 'viewer') return json({ error: 'forbidden' }, 403);
+          const isViewer = wsm.role === 'viewer';
           await handoffKeys(env, user, wsm);
           const doc = await env.DB.prepare('SELECT id, case_id, name, mime, chars, text, text_enc, created_at, workspace_id FROM documents WHERE id = ? AND workspace_id = ?').bind(id, wsm.workspace_id).first();
           if (!doc) return json({ error: 'not-found' }, 404);
+          const wkey = await memberWsKey(env, user, wsm);
           if (doc.text_enc) {
-            const wkey = await memberWsKey(env, user, wsm);
-            const dek = wkey || (await userDek(user));
             try {
-              doc.text = dek ? await decText(dek, doc.text_enc) : '';
+              doc.text = wkey ? await decText(wkey, doc.text_enc) : '';
             } catch (e) {
               doc.text = '';
             }
           }
           delete doc.text_enc;
-          await audit(env, user.id, 'document.view', 'document', id, doc.name ? String(doc.name).slice(0, 120) : null);
-          const dek2 = await userDek(user);
-          const ana = await env.DB.prepare('SELECT * FROM analyses WHERE document_id = ? AND user_id = ? ORDER BY created_at DESC').bind(id, user.id).first();
+          const dek2 = wkey || (await userDek(user));
+          const ana = await env.DB.prepare('SELECT * FROM analyses WHERE document_id = ? ORDER BY created_at DESC').bind(id).first();
           if (ana) ana.summary = await decD(dek2, ana.summary);
-          const findings = ana ? (await env.DB.prepare('SELECT * FROM findings WHERE analysis_id = ? AND user_id = ?').bind(ana.id, user.id).all()).results : [];
+          const findings = ana ? (await env.DB.prepare('SELECT * FROM findings WHERE analysis_id = ?').bind(ana.id).all()).results : [];
+          if (isViewer) {
+            /* viewers read metadata, the summary and finding titles only: never the document text or quoted clauses */
+            delete doc.text;
+            for (const f of findings) { delete f.clause_text; delete f.questions; }
+            await audit(env, user.id, 'document.summary_view', 'document', id, doc.name ? String(doc.name).slice(0, 120) : null);
+            return json({ document: doc, analysis: ana, findings, viewer: true });
+          }
           for (const f of findings) f.clause_text = await decD(dek2, f.clause_text);
+          await audit(env, user.id, 'document.view', 'document', id, doc.name ? String(doc.name).slice(0, 120) : null);
           return json({ document: doc, analysis: ana, findings });
         }
         if (method === 'POST' && path.endsWith('/diff')) {

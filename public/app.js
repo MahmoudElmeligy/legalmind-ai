@@ -18,7 +18,7 @@ const I = {
     to_signup: 'ليس لديك حساب؟ أنشئ حسابًا', to_signin: 'لديك حساب؟ سجّل الدخول',
     err_invalid_email: 'صيغة البريد غير صحيحة', err_weak: 'كلمة المرور ٨ أحرف على الأقل', err_taken: 'هذا البريد مسجّل بالفعل',
     err_creds: 'البريد أو كلمة المرور غير صحيحة', err_missing_name: 'اكتب اسمك', err_generic: 'حدث خطأ، جرّب مرة أخرى',
-    role_admin: 'مدير النظام', role_lawyer: 'محامٍ', role_researcher: 'باحث قانوني',
+    role_admin: 'مدير النظام', role_lawyer: 'محامٍ', role_researcher: 'باحث قانوني', role_owner: 'المالك', role_viewer: 'مطّلع (قراءة فقط)',
     auth_h2: 'ابحث في القانون المصري، واستشهد بالمادة والصفحة.',
     auth_lead: 'نصوص قانونية منشورة علنًا، وكل إجابة مرتبطة بمصدرها: المستند والمادة والصفحة.',
     auth_p1: 'أسئلة بإجابات مقيّدة بالمصادر', auth_p1b: 'كل جملة مرتبطة بمادة من المجموعة.',
@@ -80,7 +80,7 @@ const I = {
     to_signup: 'No account? Create one', to_signin: 'Already have an account? Sign in',
     err_invalid_email: 'That email address is not valid', err_weak: 'Password must be at least 8 characters', err_taken: 'That email is already registered',
     err_creds: 'Wrong email or password', err_missing_name: 'Enter your name', err_generic: 'Something went wrong, try again',
-    role_admin: 'Administrator', role_lawyer: 'Lawyer', role_researcher: 'Legal researcher',
+    role_admin: 'Administrator', role_lawyer: 'Lawyer', role_researcher: 'Legal researcher', role_owner: 'Owner', role_viewer: 'Viewer (read only)',
     auth_h2: 'Search Egyptian law, and cite the article and the page.',
     auth_lead: 'Publicly published legal texts, with every answer tied to its source: document, article and page.',
     auth_p1: 'Answers limited to sources', auth_p1b: 'Every sentence is tied to an article in the corpus.',
@@ -176,7 +176,7 @@ async function api(path, opts = {}) {
 async function refreshWorkspace() {
   const data = await api('/api/workspace');
   ME = data.user;
-  WS = { clients: data.clients, cases: data.cases, documents: data.documents, searches: data.searches, tasks: data.tasks };
+  WS = { clients: data.clients, cases: data.cases, documents: data.documents, searches: data.searches, tasks: data.tasks, ws_role: data.ws_role || null };
   return WS;
 }
 async function ensureMeta() {
@@ -277,7 +277,7 @@ function renderShell(inner) {
         </div>
         <div class="user-chip">
           <div class="avatar">${esc((ME.name || ME.email).slice(0, 1))}</div>
-          <div><div class="nm">${esc(ME.name)}</div><div class="rl">${pick('صلاحية','Access')}: ${roleLabel(ME.role)}</div></div>
+          <div><div class="nm">${esc(ME.name)}</div><div class="rl">${pick('صلاحية','Access')}: ${roleLabel(WS.ws_role || ME.role)}</div></div>
           <button class="btn ghost sm" id="signout">${t('signout')}</button>
         </div>
       </header>
@@ -1095,6 +1095,12 @@ async function renderDocuments() {
     const findings = (res.findings || []).map((f) => ({ ...f, questions: JSON.parse(f.questions || '[]') }));
     const a = { ...(res.analysis || {}), document_id: res.document.id };
     $('#docResult').innerHTML = analysisHtml(a, findings, res.document.name);
+    if (res.viewer) {
+      ['fieldsCard', 'compareCard', 'diffCard'].forEach((id) => { const el = document.getElementById(id); if (el) el.remove(); });
+      $('#docResult').insertAdjacentHTML('afterbegin', `<div class="card card-pad"><div class="tiny muted">${pick('صلاحيتك مطّلع: ترى الملخص والملاحظات فقط. نص المستند مخفي ولا يمكن تنزيله أو مشاركته.', 'You are a viewer: you can read the summary and findings only. Document text is hidden and cannot be downloaded or shared.')}</div></div>`);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     LAST_ANALYSIS = a;
     wireFieldsPanel(a);
     wireComparePanel(a);
