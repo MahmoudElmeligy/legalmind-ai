@@ -363,9 +363,106 @@ export default {
       console.error('unhandled', (e && e.message) || e);
       res = json({ error: 'server' }, 500);
     }
-    return withSec(res);
+    const out = withSec(res);
+    try {
+      const u = new URL(request.url);
+      if (u.pathname === '/admin' || u.pathname.startsWith('/api/admin')) {
+        out.headers.set('x-robots-tag', 'noindex, nofollow, noarchive');
+        out.headers.set('cache-control', 'no-store');
+      }
+    } catch (e) { /* header hardening must never break a response */ }
+    return out;
   },
 };
+
+/* create the session, unlock the account key from the password, refresh the place we saw it from */
+async function establishSession(env, request, row, password) {
+    const signinGeo = geoOf(request);
+    await env.DB.prepare('UPDATE users SET last_login_at = ?, last_country = ?, last_city = ?, last_region = ? WHERE id = ?')
+      .bind(now(), signinGeo.country, signinGeo.city, signinGeo.region, row.id).run();
+    let dekRaw = null;
+    try {
+      if (row.enc_salt && row.dek_pw) {
+        const kek = await deriveKeyFromPassword(String(password), row.enc_salt);
+        dekRaw = await aesDecrypt(kek, row.dek_pw);
+      } else {
+        const encSalt = randomHex(16);
+        dekRaw = newDek();
+        const kek = await deriveKeyFromPassword(String(password), encSalt);
+        const dekPw = await aesEncrypt(kek, dekRaw);
+        await env.DB.prepare('UPDATE users SET enc_salt = ?, dek_pw = ? WHERE id = ?').bind(encSalt, dekPw, row.id).run();
+      }
+    } catch (e) {
+      dekRaw = null;
+    }
+    const token = await startSession(env, row, request, dekRaw);
+    try {
+      if (!row.pub_key) {
+        const kp = await newMemberKeypair();
+        const kek2 = await deriveKeyFromPassword(String(password), row.enc_salt || randomHex(16));
+        const privPw = await aesEncrypt(kek2, new TextEncoder().encode(kp.priv));
+        const sk2 = await deriveSessionKey(token);
+        const privSess = await aesEncrypt(sk2, new TextEncoder().encode(kp.priv));
+        await env.DB.prepare('UPDATE users SET pub_key = ?, priv_pw = ?, priv_sess = ? WHERE id = ?').bind(kp.pub, privPw, privSess, row.id).run();
+      } else {
+        const sk3 = await deriveSessionKey(token);
+        const privPw = row.priv_pw;
+        if (privPw) {
+          const kek3 = await deriveKeyFromPassword(String(password), row.enc_salt || '');
+          const privRaw = await aesDecrypt(kek3, privPw);
+          const privSess = await aesEncrypt(sk3, privRaw);
+          await env.DB.prepare('UPDATE users SET priv_sess = ? WHERE id = ?').bind(privSess, row.id).run();
+        }
+      }
+    } catch (e) { /* key provisioning must never block sign-in */ }
+  return token;
+}
+
+/* ------------------------------------------------------------------ dedicated admin entrance */
+function adminPageHtml() {
+  return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive"><meta name="referrer" content="no-referrer">
+<title>LegalMind AI — لوحة الإدارة</title>
+<style>
+:root{--ink:#0F1714;--panel:#16211C;--line:#27362E;--text:#EDE9DC;--muted:#9AA8A0;--brass:#C9A227;--danger:#E0775F}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(1200px 600px at 80% -10%,#1B2A22 0%,var(--ink) 60%);color:var(--text);
+ font-family:"Segoe UI",Tahoma,system-ui,sans-serif;display:flex;align-items:center;justify-content:center;padding:28px 18px}
+.card{width:100%;max-width:430px;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:34px 30px 28px;box-shadow:0 30px 80px rgba(0,0,0,.45)}
+.brand{display:flex;align-items:center;gap:10px;margin-bottom:22px}
+.mark{width:34px;height:34px;border-radius:9px;background:linear-gradient(160deg,var(--brass),#8A6A2F);display:grid;place-items:center;color:#1a1206;font-weight:700}
+.brand b{font-size:15px;letter-spacing:.02em}
+.brand span{display:block;font-size:11.5px;color:var(--muted);letter-spacing:.12em;text-transform:uppercase}
+h1{font-size:21px;margin:0 0 6px;font-weight:600}
+p.lead{margin:0 0 22px;color:var(--muted);font-size:13.5px;line-height:1.8}
+label{display:block;font-size:12px;color:var(--muted);margin:14px 0 6px;letter-spacing:.03em}
+input{width:100%;padding:12px 14px;border-radius:11px;border:1px solid var(--line);background:#101915;color:var(--text);font-size:14.5px;font-family:inherit}
+input:focus{outline:none;border-color:var(--brass);box-shadow:0 0 0 3px rgba(201,162,39,.15)}
+button{width:100%;margin-top:22px;padding:13px;border:0;border-radius:11px;background:var(--brass);color:#171104;font-weight:700;font-size:15px;font-family:inherit;cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+.err{margin-top:16px;padding:11px 13px;border-radius:10px;background:rgba(224,119,95,.12);border:1px solid rgba(224,119,95,.35);color:#F3C4B8;font-size:13px;display:none;line-height:1.7}
+.foot{margin-top:22px;color:var(--muted);font-size:11.5px;line-height:1.8;border-top:1px solid var(--line);padding-top:14px}
+.foot a{color:var(--muted)}
+</style></head><body>
+<div class="card">
+  <div class="brand"><div class="mark">ع</div><div><b>LegalMind AI</b><span>Admin</span></div></div>
+  <h1>لوحة الإدارة</h1>
+  <p class="lead">دخول مخصّص لمشرفي المنصة فقط. الحسابات العادية تُرفض هنا حتى لو كانت كلمة المرور صحيحة.</p>
+  <form id="f" autocomplete="off">
+    <label for="e">البريد الإلكتروني</label>
+    <input id="e" type="email" dir="ltr" autocomplete="username" required>
+    <label for="p">كلمة المرور</label>
+    <input id="p" type="password" dir="ltr" autocomplete="current-password" required>
+    <label for="c">رمز التهيئة <span style="opacity:.6">(مرة واحدة، للحساب الذي يُرقّى إلى مشرف)</span></label>
+    <input id="c" type="text" dir="ltr" autocomplete="one-time-code" placeholder="اتركه فارغًا إن كان حسابك مشرفًا بالفعل">
+    <button id="go" type="submit">دخول</button>
+  </form>
+  <div class="err" id="err"></div>
+  <div class="foot">تُسجَّل محاولات الدخول وتُحدَّد سرعتها كما في تسجيل الدخول العادي. هذه الصفحة غير مفهرسة.<br><a href="/">العودة إلى المنصة</a></div>
+</div>
+<script src="/admin.js?v=20261216n" defer></script>
+</body></html>`;
+}
 
 async function route(request, env) {
     const url = new URL(request.url);
@@ -439,46 +536,55 @@ async function route(request, env) {
         }
         if (row.disabled_at) return json({ error: 'account-disabled' }, 403);
         await clearFailures(env, failKey);
-        const signinGeo = geoOf(request);
-        await env.DB.prepare('UPDATE users SET last_login_at = ?, last_country = ?, last_city = ?, last_region = ? WHERE id = ?')
-          .bind(now(), signinGeo.country, signinGeo.city, signinGeo.region, row.id).run();
-        let dekRaw = null;
-        try {
-          if (row.enc_salt && row.dek_pw) {
-            const kek = await deriveKeyFromPassword(String(password), row.enc_salt);
-            dekRaw = await aesDecrypt(kek, row.dek_pw);
-          } else {
-            const encSalt = randomHex(16);
-            dekRaw = newDek();
-            const kek = await deriveKeyFromPassword(String(password), encSalt);
-            const dekPw = await aesEncrypt(kek, dekRaw);
-            await env.DB.prepare('UPDATE users SET enc_salt = ?, dek_pw = ? WHERE id = ?').bind(encSalt, dekPw, row.id).run();
-          }
-        } catch (e) {
-          dekRaw = null;
-        }
-        const token = await startSession(env, row, request, dekRaw);
-        try {
-          if (!row.pub_key) {
-            const kp = await newMemberKeypair();
-            const kek2 = await deriveKeyFromPassword(String(password), row.enc_salt || randomHex(16));
-            const privPw = await aesEncrypt(kek2, new TextEncoder().encode(kp.priv));
-            const sk2 = await deriveSessionKey(token);
-            const privSess = await aesEncrypt(sk2, new TextEncoder().encode(kp.priv));
-            await env.DB.prepare('UPDATE users SET pub_key = ?, priv_pw = ?, priv_sess = ? WHERE id = ?').bind(kp.pub, privPw, privSess, row.id).run();
-          } else {
-            const sk3 = await deriveSessionKey(token);
-            const privPw = row.priv_pw;
-            if (privPw) {
-              const kek3 = await deriveKeyFromPassword(String(password), row.enc_salt || '');
-              const privRaw = await aesDecrypt(kek3, privPw);
-              const privSess = await aesEncrypt(sk3, privRaw);
-              await env.DB.prepare('UPDATE users SET priv_sess = ? WHERE id = ?').bind(privSess, row.id).run();
-            }
-          }
-        } catch (e) { /* key provisioning must never block sign-in */ }
+        const token = await establishSession(env, request, row, String(password || ''));
         await audit(env, row.id, 'auth.signin', 'user', row.id);
         return json({ user: publicUser(row) }, 200, { 'set-cookie': sessionCookie(token) });
+      }
+      if (path === '/api/admin/signin' && method === 'POST') {
+        /* dedicated admin entrance: same password check, same session, but only platform admins get in */
+        const ip = clientIp(request);
+        const limited = await tooMany(env, 'admin-signin:' + ip, 10, 900);
+        if (limited) return limited;
+        const b = await body();
+        const norm = String(b.email || '').trim().toLowerCase().slice(0, 254);
+        const failKey = 'fail:admin:' + ip + ':' + norm;
+        const blocked = await loginBlocked(env, failKey);
+        if (blocked) return json({ error: 'too-many-attempts', retry_after: blocked }, 429, { 'retry-after': String(blocked) });
+        const row = norm ? await env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(norm).first() : null;
+        if (!row || String(b.password || '').length > 200 || !(await verifyPassword(String(b.password || ''), row.password_hash))) {
+          await recordFailure(env, failKey);
+          return json({ error: 'bad-credentials' }, 401);
+        }
+        if (row.disabled_at) return json({ error: 'account-disabled' }, 403);
+        if (row.role !== 'admin') {
+          /* one-time elevation: the setup code proves the person is the one being promoted */
+          const code = String(b.code || '').trim().toUpperCase().replace(/\s+/g, '');
+          if (!code) {
+            await recordFailure(env, failKey);
+            return json({ error: 'not-admin' }, 403);
+          }
+          const rec = await env.DB.prepare('SELECT id, expires_at, used_at FROM admin_setup_codes WHERE code_hash = ?').bind(await sha256(code)).first();
+          if (!rec || rec.used_at || String(rec.expires_at) <= now()) {
+            await recordFailure(env, failKey);
+            return json({ error: 'bad-code' }, 403);
+          }
+          await env.DB.prepare('UPDATE admin_setup_codes SET used_at = ?, used_by = ? WHERE id = ?').bind(now(), row.id, rec.id).run();
+          await env.DB.prepare("UPDATE users SET role = 'admin' WHERE id = ?").bind(row.id).run();
+          await audit(env, row.id, 'admin.elevate', 'user', row.id, 'setup-code');
+          row.role = 'admin';
+        }
+        await clearFailures(env, failKey);
+        const token = await establishSession(env, request, row, String(b.password || ''));
+        await audit(env, row.id, 'auth.signin', 'user', row.id, 'admin-console');
+        return json({ ok: true, user: publicUser(row) }, 200, { 'set-cookie': sessionCookie(token) });
+      }
+      if ((path === '/admin' || path === '/admin/') && method === 'GET') {
+        const limitedPage = await tooMany(env, 'admin-page:' + clientIp(request), 120, 600);
+        if (limitedPage) return limitedPage;
+        return new Response(adminPageHtml(), {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow, noarchive', 'referrer-policy': 'no-referrer' },
+        });
       }
       if (path === '/api/auth/signout' && method === 'POST') {
         const token = readCookie(request, SESSION_COOKIE);
